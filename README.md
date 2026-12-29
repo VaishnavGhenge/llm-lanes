@@ -49,18 +49,20 @@ Provider A accepts 50 requests a second and gets 100 for 8 seconds. Extra calls 
 |---|---|---|---|---|
 | No retry | 12.5% | 801 | 49.9% | 801 |
 | Retry immediately | 12.5% | 41,295 | 67.7% | 27,220 |
-| Exponential backoff | 12.5% | 3,807 | 63.4% | 2,978 |
+| Exponential backoff | 12.5% | 4,478 | 68.7% | 3,414 |
 | Gateway, waiting only | 60.7% | 656 | 57.1% | 814 |
 | Gateway with a fallback | 100% | 368 | 100% | 423 |
 
 "Refused calls count" uses a strict sliding window, which is the worst case for retrying.
+The backoff row was measured again after fixing its client, which gave up before its 3 seconds were
+over. It read 63.4% before.
 
 What this shows:
 
 1. Only extra capacity answers everyone. Retrying decides who waits, not how many can be served.
 2. When refused calls use up the limit, both client retry policies do no better than giving up.
-3. When refused calls are free, waiting for the full `Retry-After` is worse than hammering, because
-   the gateway stays away while room opens up. It makes 33 times fewer calls.
+3. When refused calls are free, waiting for the full `Retry-After` is worse than retrying, because
+   the gateway stays away while room opens up. It makes 33 times fewer calls than hammering.
 
 Known limits: resting providers are remembered per process, and waiting requests wake in no order.
 

@@ -43,10 +43,11 @@ export default function () {
       return;
     }
     const wait = pause(attempt);
-    if (Date.now() + wait - started > PATIENCE_MS) {
+    const patience = started + PATIENCE_MS - Date.now();
+    if (wait === Infinity || patience <= 0) {
       answered.add(false);
       return;
     }
-    sleep(wait / 1000);
+    sleep(Math.min(wait, patience) / 1000);
   }
 }

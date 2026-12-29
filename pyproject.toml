@@ -1,6 +1,9 @@
 [project]
-name = "llm-gateway"
+name = "llm-lanes"
 version = "0.0.0"
+description = "A self-hosted LLM gateway that keeps apps working when AI providers are full"
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
   "fastapi>=0.170",

@@ -1,4 +1,4 @@
-# llm-gateway
+# llm-lanes
 
 A self-hosted, OpenAI-compatible LLM gateway that keeps apps working when AI providers are full, under
 rules you control. Built in stages to learn how systems behave under load and failure.
@@ -63,3 +63,7 @@ What this shows:
    the gateway stays away while room opens up. It makes 33 times fewer calls.
 
 Known limits: resting providers are remembered per process, and waiting requests wake in no order.
+
+## License
+
+MIT

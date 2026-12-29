@@ -1,0 +1,13 @@
+# Local development: two fake providers.
+providers:
+  sim-a: { base_url: "http://127.0.0.1:9001/v1" }
+  sim-b: { base_url: "http://127.0.0.1:9002/v1" }
+
+routes:
+  demo:
+    try:
+      - { provider: sim-a, model: demo }
+      - { provider: sim-b, model: demo }
+  demo-no-fallback:
+    try:
+      - { provider: sim-a, model: demo }

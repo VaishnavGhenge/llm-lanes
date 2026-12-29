@@ -1,0 +1,76 @@
+"""The operator's rules: which providers exist, and what to try for each model name."""
+
+import os
+from pathlib import Path
+from typing import Self
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Provider(Strict):
+    base_url: str
+    api_key_env: str | None = None
+
+    def headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key_env:
+            headers["Authorization"] = f"Bearer {os.environ[self.api_key_env]}"
+        return headers
+
+
+class Target(Strict):
+    provider: str
+    model: str
+    different_model: bool = False
+
+    @property
+    def base_model(self) -> str:
+        return self.model.rsplit("/", 1)[-1]
+
+
+class Route(Strict):
+    targets: tuple[Target, ...] = Field(alias="try", min_length=1)
+    max_wait_ms: int = Field(default=3000, ge=0)
+    first_token_timeout_ms: int = Field(default=10_000, gt=0)
+
+    @model_validator(mode="after")
+    def model_changes_are_declared(self) -> Self:
+        wanted = self.targets[0].base_model
+        for target in self.targets[1:]:
+            if target.base_model != wanted and not target.different_model:
+                raise ValueError(
+                    f"{target.provider}/{target.model} is not {wanted}: "
+                    "set different_model: true to allow it as a fallback"
+                )
+        return self
+
+    @property
+    def tiers(self) -> list[list[Target]]:
+        same = [t for t in self.targets if not t.different_model]
+        different = [t for t in self.targets if t.different_model]
+        return [tier for tier in (same, different) if tier]
+
+
+class Config(Strict):
+    providers: dict[str, Provider]
+    routes: dict[str, Route]
+
+    @model_validator(mode="after")
+    def routes_can_be_served(self) -> Self:
+        for name, route in self.routes.items():
+            for target in route.targets:
+                provider = self.providers.get(target.provider)
+                if provider is None:
+                    raise ValueError(f"route {name}: unknown provider {target.provider}")
+                if provider.api_key_env and not os.getenv(provider.api_key_env):
+                    raise ValueError(f"route {name}: {provider.api_key_env} is not set")
+        return self
+
+
+def load_config(path: str | Path) -> Config:
+    return Config.model_validate(yaml.safe_load(Path(path).read_text()))

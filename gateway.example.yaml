@@ -1,0 +1,15 @@
+# Real providers. Keys are read from the environment, never from this file.
+providers:
+  openai: { base_url: "https://api.openai.com/v1", api_key_env: OPENAI_API_KEY }
+  openrouter: { base_url: "https://openrouter.ai/api/v1", api_key_env: OPENROUTER_API_KEY }
+  ollama: { base_url: "http://127.0.0.1:11434/v1" }
+
+routes:
+  coding:
+    # How long a request may wait for its own model before a different one is used.
+    max_wait_ms: 3000
+    first_token_timeout_ms: 10000
+    try:
+      - { provider: openai, model: gpt-6-sol }
+      - { provider: openrouter, model: openai/gpt-6-sol }
+      - { provider: ollama, model: your-local-model, different_model: true }

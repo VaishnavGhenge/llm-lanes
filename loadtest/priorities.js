@@ -25,10 +25,21 @@ export const options = {
   summaryTrendStats: ['p(50)', 'p(95)', 'p(99)', 'max'],
 };
 
+// Several gateways can share the traffic. FIRST_SHARE is the part that the first one gets,
+// or "by-kind" to send live chats to the first and batch jobs to the second.
+const targets = __ENV.TARGET.split(',');
+const firstShare = Number(__ENV.FIRST_SHARE || 1 / targets.length);
+
+function pickTarget() {
+  if (__ENV.FIRST_SHARE === 'by-kind') return targets[__ENV.KIND === 'batch' ? 1 : 0];
+  if (targets.length === 1 || Math.random() < firstShare) return targets[0];
+  return targets[1 + Math.floor(Math.random() * (targets.length - 1))];
+}
+
 const body = JSON.stringify({ model: 'demo', stream: true, messages: [] });
 
 export default function () {
-  const res = http.post(`${__ENV.TARGET}/v1/chat/completions`, body, {
+  const res = http.post(`${pickTarget()}/v1/chat/completions`, body, {
     headers: { 'Content-Type': 'application/json', 'x-gateway-priority': __ENV.KIND },
     timeout: '30s',
   });

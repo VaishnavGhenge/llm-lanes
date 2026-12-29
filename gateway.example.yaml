@@ -13,6 +13,10 @@ queue:
   max_waiting: 1000
   batch_share: 0.1
 
+# Turn this on when you run several gateways: they count together in Redis. "gateways" is how many
+# you run. If Redis is down, each one uses its own part of every limit.
+# shared: { redis_url_env: REDIS_URL, gateways: 2 }
+
 routes:
   coding:
     # How long a request may wait for its own model before a different one is used.

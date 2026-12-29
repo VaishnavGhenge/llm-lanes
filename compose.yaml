@@ -1,0 +1,6 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: llm-lanes-redis
+    command: redis-server --save "" --appendonly no
+    ports: ["127.0.0.1:6399:6379"]

@@ -1,23 +1,14 @@
-"""One lane per provider and model: who may go next, and when there is room."""
+"""One lane per provider and model: who may go next when a place opens."""
 
 import asyncio
 import bisect
+import contextlib
 import itertools
 import time
-from collections import deque
 from dataclasses import dataclass, field
-from enum import StrEnum
 
-from gateway.config import Limit, Queue
-
-# The provider starts counting when a request arrives, which is later than when we sent it.
-# Reusing a place without this margin gets refused.
-WINDOW_MARGIN_SECONDS = 0.1
-
-
-class Priority(StrEnum):
-    INTERACTIVE = "interactive"
-    BATCH = "batch"
+from gateway.config import Queue
+from gateway.places import Places, Priority
 
 
 class QueueFull(Exception):
@@ -37,81 +28,91 @@ class Ticket:
 
 
 class Lane:
-    def __init__(self, limit: Limit | None, queue: Queue) -> None:
-        self._limit = limit
+    def __init__(self, places: Places, queue: Queue) -> None:
+        self._places = places
         self._queue = queue
         self._rest_until = 0.0
-        self._sent: deque[float] = deque()
+        self._opens_at = 0.0
         self._waiting: dict[Priority, list[Ticket]] = {p: [] for p in Priority}
-        self._batch_credit = 0.0
-        self._timer: asyncio.TimerHandle | None = None
+        self._changed = asyncio.Event()
+        self._serving: asyncio.Task | None = None
 
     def room_in(self) -> float:
-        """Seconds until the provider should accept another request."""
-        now = time.monotonic()
-        wait = self._rest_until - now
-        if self._limit:
-            window = self._limit.per_seconds + WINDOW_MARGIN_SECONDS
-            while self._sent and self._sent[0] <= now - window:
-                self._sent.popleft()
-            if len(self._sent) >= self._limit.requests:
-                wait = max(wait, self._sent[0] + window - now)
-        return max(0.0, wait)
+        """Seconds until it is worth asking for a place again, as far as we know."""
+        return max(0.0, max(self._rest_until, self._opens_at) - time.monotonic())
 
-    def rest(self, seconds: float) -> None:
+    def spare_in(self) -> float:
+        """Seconds until batch may take whatever live chats left."""
+        opened = max(self._rest_until, self._opens_at)
+        return max(0.0, opened + self._places.batch_delay - time.monotonic())
+
+    async def rest(self, seconds: float) -> None:
         self._rest_until = max(self._rest_until, time.monotonic() + seconds)
-        self._schedule()
+        await self._places.rest(seconds)
 
-    def take(self) -> bool:
+    async def take(self, priority: Priority) -> bool:
         """Use a place now if there is room and nobody is waiting for it."""
-        if self.room_in() > 0 or any(self._waiting.values()):
+        opens_in = self.spare_in() if priority is Priority.BATCH else self.room_in()
+        if opens_in > 0 or any(self._waiting.values()):
             return False
-        self._record()
-        return True
+        return await self._claim(1, priority, spare=True) == 1
 
-    def _record(self) -> None:
-        if self._limit:
-            self._sent.append(time.monotonic())
+    async def _claim(self, wanted: int, priority: Priority, spare: bool) -> int:
+        granted, opens_in = await self._places.claim(wanted, priority, spare)
+        if opens_in:
+            self._opens_at = time.monotonic() + opens_in
+        return granted
 
-    def give_back(self) -> None:
-        """Return a place that was granted but never used."""
-        if self._sent:
-            self._sent.pop()
-        self._pump()
+    async def give_back(self, count: int = 1) -> None:
+        """Return places that were granted but never used."""
+        await self._places.give_back(count)
+        self._opens_at = 0.0
+        self._changed.set()
 
     def join(self, ticket: Ticket) -> None:
         line = self._waiting[ticket.priority]
         if len(line) >= self._queue.max_waiting:
             raise QueueFull
         bisect.insort(line, ticket)
-        self._pump()
+        self._changed.set()
+        if self._serving is None or self._serving.done():
+            self._serving = asyncio.create_task(self._serve())
 
     def leave(self, ticket: Ticket) -> None:
         if ticket in self._waiting[ticket.priority]:
             self._waiting[ticket.priority].remove(ticket)
 
-    def _next(self) -> Ticket | None:
-        for line in self._waiting.values():
-            while line and line[0].granted.done():
-                line.pop(0)
-        interactive, batch = self._waiting[Priority.INTERACTIVE], self._waiting[Priority.BATCH]
-        if interactive and batch:
-            self._batch_credit += self._queue.batch_share
-            if self._batch_credit >= 1:
-                self._batch_credit -= 1
-                return batch.pop(0)
-        line = interactive or batch
-        return line.pop(0) if line else None
+    def _line(self, priority: Priority) -> list[Ticket]:
+        """Who is still waiting. Another lane may have served some of them already."""
+        line = self._waiting[priority]
+        while line and line[0].granted.done():
+            line.pop(0)
+        return line
 
-    def _pump(self) -> None:
-        while self.room_in() == 0 and (ticket := self._next()):
-            self._record()
-            ticket.granted.set_result(self)
-        self._schedule()
+    async def _serve(self) -> None:
+        """Hand out places for as long as somebody is in line."""
+        while self._line(Priority.INTERACTIVE) or self._line(Priority.BATCH):
+            self._changed.clear()
+            if self.room_in() == 0:
+                await self._hand_out(Priority.BATCH)
+                await self._hand_out(Priority.INTERACTIVE)
+            if self.spare_in() == 0:
+                await self._hand_out(Priority.BATCH, spare=True)
+            wait = self.spare_in() if self.room_in() == 0 else self.room_in()
+            if wait > 0:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._changed.wait(), wait)
 
-    def _schedule(self) -> None:
-        if self._timer:
-            self._timer.cancel()
-            self._timer = None
-        if any(self._waiting.values()):
-            self._timer = asyncio.get_running_loop().call_later(self.room_in(), self._pump)
+    async def _hand_out(self, priority: Priority, spare: bool = False) -> None:
+        if self.room_in() > 0 or not (line := self._line(priority)):
+            return
+        granted = await self._claim(len(line), priority, spare)
+        for used in range(granted):
+            if not (line := self._line(priority)):
+                await self.give_back(granted - used)
+                return
+            line.pop(0).granted.set_result(self)
+
+    def close(self) -> None:
+        if self._serving:
+            self._serving.cancel()

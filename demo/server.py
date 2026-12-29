@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from gateway.config import Config
-from gateway.lanes import Priority
+from gateway.places import Priority
 from gateway.routing import NoCapacity, Router
 from simprovider.app import Settings, Simulator
 
@@ -158,6 +158,7 @@ class Experiment:
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        await self.router.close()
 
     def _start(self, work) -> None:
         task = asyncio.create_task(work)
@@ -295,6 +296,9 @@ HERE = Path(__file__).parent
 
 def show_code(reference: re.Match) -> str:
     code = pkgutil.resolve_name(reference[1])
+    if isinstance(code, str):
+        source = html.escape(code.strip())
+        return f"<figure><figcaption>{reference[1]}</figcaption><pre>{source}</pre></figure>"
     file = Path(inspect.getsourcefile(code)).relative_to(HERE.parent)
     lines, start = inspect.getsourcelines(code)
     source = html.escape(textwrap.dedent("".join(lines)))

@@ -18,6 +18,8 @@ uv run pytest
 STREAMS=1000 k6 run loadtest/streams.js
 ./loadtest/compare.sh                                           # stage 1 experiment
 ./loadtest/priorities.sh                                        # stage 2 experiment
+docker compose up -d redis                                      # for several gateways, and tests
+./loadtest/replicas.sh                                          # stage 3 experiment
 ```
 
 `gateway.example.yaml` shows OpenAI, OpenRouter and a local Ollama model as the last fallback.
@@ -107,8 +109,36 @@ What this shows:
 4. A place must not be reused the moment it frees up. The provider starts counting when a request
    arrives, slightly after it was sent. Waiting 100 ms longer took refused calls from 138 to 0.
 
-Known limits: every process keeps its own count, so two gateways would go over the limit together.
 With more live chats than places, a fair line makes almost all of them wait close to 3 seconds.
+
+## Stage 3: two gateways share one limit
+
+The same provider and the busy load from stage 2 (30 live chats and 40 batch jobs a second for 30
+seconds). One run per row, except the second, which shows the range of 8 runs.
+
+| Gateways | Live answered | Live first token p50 | Batch answered | Refused |
+|---|---|---|---|---|
+| One | 100% | 435 ms | 71.5% | 0 |
+| Two, each using the full limit | 90 to 98% | 1,314 to 1,474 ms | 56 to 64% | 1,505 to 1,625 |
+| Two, half the limit each, even traffic | 100% | 475 ms | 71.5% | 0 |
+| Two, half the limit each, 80/20 traffic | 95.2% | 2,348 ms | 38.1% | 0 |
+| Two, one count in Redis, even traffic | 100% | 347 ms | 70.4% | 0 |
+| Two, one count in Redis, 80/20 traffic | 100% | 344 ms | 66.9% | 0 |
+| Two, one count in Redis, live on one and batch on the other | 100% | 347 ms | 71.4% | 0 |
+| Two, Redis stopped halfway | 100% | 716 ms | 64.9% | 91 |
+
+One more run of the second row answered only 13% of live chats. The cause is not known yet.
+
+What this shows:
+
+1. Splitting the limit is enough while traffic is even. At 80/20 it wastes a quarter of the capacity.
+2. Sharing a count is not enough. A gateway with only batch jobs took places while people waited at
+   the other one, and only 83 to 87% of live chats were answered. Batch now leaves new places alone
+   for 20 ms, so live chats on any gateway go first.
+3. When Redis stops, each gateway falls back to its own share of the limit and keeps answering.
+
+Known limits: a live chat waits its turn only within its own gateway, and all of this ran on one
+machine. With real network delay between gateways and Redis, 20 ms may be too short.
 
 ## License
 

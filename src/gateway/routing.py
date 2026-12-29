@@ -2,15 +2,20 @@
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 import aiohttp
 import orjson
+from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 
 from gateway.config import Config, Route, Target
-from gateway.lanes import Lane, Priority, QueueFull, Ticket
+from gateway.lanes import Lane, QueueFull, Ticket
+from gateway.places import LocalPlaces, Places, Priority, SharedPlaces
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +25,7 @@ CAPACITY_ERRORS = {408, 429, 500, 502, 503, 504, 529}
 DEFAULT_REST_SECONDS = 1.0
 ACCOUNT_REST_SECONDS = 60.0
 MIN_REST_SECONDS = 0.2
+REDIS_TIMEOUT_SECONDS = 0.25
 
 
 @dataclass
@@ -54,12 +60,33 @@ class Router:
         self._config = config
         self._http = http
         self._lanes: dict[tuple[str, str], Lane] = {}
+        self._redis = None
+        if config.shared:
+            self._redis = Redis.from_url(
+                os.environ[config.shared.redis_url_env],
+                socket_timeout=REDIS_TIMEOUT_SECONDS,
+                socket_connect_timeout=REDIS_TIMEOUT_SECONDS,
+                retry=Retry(NoBackoff(), 0),
+            )
+
+    async def close(self) -> None:
+        for lane in self._lanes.values():
+            lane.close()
+        if self._redis:
+            await self._redis.aclose()
+
+    def _places(self, target: Target) -> Places:
+        limit = self._config.providers[target.provider].limits.get(target.model)
+        share = self._config.queue.batch_share
+        if limit is None or self._redis is None:
+            return LocalPlaces(limit, share)
+        name = f"{target.provider}/{target.model}"
+        return SharedPlaces(self._redis, name, limit, self._config.shared.gateways, share)
 
     def _lane(self, target: Target) -> Lane:
         key = (target.provider, target.model)
         if key not in self._lanes:
-            limit = self._config.providers[target.provider].limits.get(target.model)
-            self._lanes[key] = Lane(limit, self._config.queue)
+            self._lanes[key] = Lane(self._places(target), self._config.queue)
         return self._lanes[key]
 
     async def dispatch(
@@ -83,7 +110,7 @@ class Router:
                 if target is None:
                     break
                 if queued > 0.01 and await client_gone():
-                    self._lane(target).give_back()
+                    await self._lane(target).give_back()
                     raise ClientGone
                 opened = await self._attempt(route, target, payload, attempts)
                 if opened:
@@ -93,7 +120,7 @@ class Router:
     async def _place(self, tier: list[Target], ticket: Ticket, deadline: float) -> Target | None:
         """Take a place with one of these targets, queueing until the deadline if needed."""
         for target in tier:
-            if self._lane(target).take():
+            if await self._lane(target).take(ticket.priority):
                 return target
 
         patience = deadline - time.monotonic()
@@ -122,7 +149,7 @@ class Router:
                 response, first_chunk = await self._open(target, payload)
         except (aiohttp.ClientError, TimeoutError) as error:
             attempts.append(f"{target.provider}={type(error).__name__}")
-            lane.rest(DEFAULT_REST_SECONDS)
+            await lane.rest(DEFAULT_REST_SECONDS)
             return None
 
         attempts.append(f"{target.provider}={response.status}")
@@ -132,7 +159,7 @@ class Router:
         response.close()
         if response.status in ACCOUNT_ERRORS:
             logger.error("provider %s refused our account: %s", target.provider, response.status)
-        lane.rest(rest_seconds(response.status, response.headers.get("Retry-After")))
+        await lane.rest(rest_seconds(response.status, response.headers.get("Retry-After")))
         return None
 
     async def _open(self, target: Target, payload: dict) -> tuple[aiohttp.ClientResponse, bytes]:

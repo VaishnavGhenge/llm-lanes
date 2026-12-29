@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response, StreamingResponse
 
 from gateway.config import Config, load_config
-from gateway.lanes import Priority
+from gateway.places import Priority
 from gateway.routing import Answer, ClientGone, NoCapacity, Router
 
 CLIENT_CLOSED_REQUEST = 499
@@ -56,6 +56,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         async with aiohttp.ClientSession(connector=connector, timeout=timeout) as http:
             app.state.router = Router(config, http)
             yield
+            await app.state.router.close()
 
     app = FastAPI(lifespan=lifespan)
 

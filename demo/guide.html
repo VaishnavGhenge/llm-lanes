@@ -57,21 +57,25 @@
 
   <h2>Follow one request</h2>
   <p class="lead">Pick a step. The map shows which parts are working, and the code below it is the real code in the project.</p>
-  <div class="map"><svg viewBox="0 0 1000 356" role="img" aria-label="Your app calls llm-lanes. Inside it, app.py passes the request to routing.py, which reads your rules from config.py, asks lanes.py for a place, and then calls a provider.">
+  <div class="map"><svg viewBox="0 0 1000 452" role="img" aria-label="Your app calls llm-lanes. Inside it, app.py passes the request to routing.py, which reads your rules from config.py, asks lanes.py for a place, and then calls a provider. lanes.py counts the places in places.py, which can share the count with other gateways through Redis.">
 <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 8 4 0 8z" fill="context-stroke"/></marker></defs>
-<rect class="process" x="203" y="6" width="487" height="344" rx="12"/><text x="217" y="30" class="caption">llm-lanes, one Python process</text>
+<rect class="process" x="203" y="6" width="487" height="440" rx="12"/><text x="217" y="30" class="caption">llm-lanes, one Python process</text>
 <g class="node " data-on="1 6 7"><rect x="4" y="142" width="130" height="72" rx="8"/><text x="18" y="166" class="name">Your app</text><text x="18" y="185">Uses the same</text><text x="18" y="201">OpenAI format</text></g>
 <g class="node " data-on="1 6 7"><rect x="214" y="142" width="170" height="72" rx="8"/><text x="228" y="166" class="name">app.py</text><text x="228" y="185">Reads the request,</text><text x="228" y="201">streams the answer</text></g>
 <g class="node " data-on="2 3 4 5 7"><rect x="476" y="142" width="190" height="72" rx="8"/><text x="490" y="166" class="name">routing.py</text><text x="490" y="185">Picks the provider,</text><text x="490" y="201">handles refusals</text></g>
 <g class="node " data-on="2"><rect x="476" y="40" width="190" height="56" rx="8"/><text x="490" y="64" class="name">config.py</text><text x="490" y="83">Your rules, from YAML</text></g>
-<g class="node " data-on="3 4"><rect x="476" y="260" width="190" height="72" rx="8"/><text x="490" y="284" class="name">lanes.py</text><text x="490" y="303">One line per provider</text><text x="490" y="319">and model</text></g>
+<g class="node " data-on="3 4"><rect x="476" y="244" width="190" height="72" rx="8"/><text x="490" y="268" class="name">lanes.py</text><text x="490" y="287">One line per provider</text><text x="490" y="303">and model</text></g>
+<g class="node " data-on="3 4"><rect x="476" y="362" width="190" height="72" rx="8"/><text x="490" y="386" class="name">places.py</text><text x="490" y="405">Counts what we sent,</text><text x="490" y="421">so it knows what is left</text></g>
+<g class="node " data-on="3 4"><rect x="796" y="362" width="200" height="72" rx="8"/><text x="810" y="386" class="name">Redis</text><text x="810" y="405">Only with 2 or more gateways:</text><text x="810" y="421">one count for all of them</text></g>
+<g class="edge" data-on="3 4"><path d="M571 316V358" marker-end="url(#tip)"/></g>
+<g class="edge" data-on="3 4"><path d="M666 398H792" marker-end="url(#tip)"/></g>
 <g class="node " data-on="5 6"><rect x="796" y="40" width="200" height="56" rx="8"/><text x="810" y="64" class="name">Provider A</text><text x="810" y="83">Tried first</text></g>
 <g class="node " data-on="5"><rect x="796" y="150" width="200" height="56" rx="8"/><text x="810" y="174" class="name">Provider B</text><text x="810" y="193">Same model, elsewhere</text></g>
 <g class="node " data-on="5"><rect x="796" y="260" width="200" height="72" rx="8"/><text x="810" y="284" class="name">Another model</text><text x="810" y="303">Only if you allow it,</text><text x="810" y="319">for example local Ollama</text></g>
 <g class="edge" data-on="1"><path d="M134 170H210" marker-end="url(#tip)"/><text x="143" y="162">request</text></g>
 <g class="edge" data-on="2 3 4 5 7"><path d="M384 170H472" marker-end="url(#tip)"/></g>
 <g class="edge" data-on="2"><path d="M571 142V100" marker-end="url(#tip)"/></g>
-<g class="edge" data-on="3 4"><path d="M571 214V256" marker-end="url(#tip)"/></g>
+<g class="edge" data-on="3 4"><path d="M571 214V240" marker-end="url(#tip)"/></g>
 <g class="edge" data-on="5"><path d="M666 166C730 166 730 68 792 68" marker-end="url(#tip)"/></g>
 <g class="edge" data-on="5"><path d="M666 178H792" marker-end="url(#tip)"/></g>
 <g class="edge" data-on="5"><path d="M666 190C730 190 730 296 792 296" marker-end="url(#tip)"/></g>
@@ -97,15 +101,19 @@
 <p class="because">A different model can change the quality of an answer without anyone noticing. So the gateway refuses to start unless you write <code>different_model: true</code> next to it.</p>
 {{code gateway.config:Route}}</article>
 <article data-article="3" hidden><h3>3. Is there a place?</h3>
-<p>Each provider and model pair has its own <b>lane</b>. The lane remembers when it sent recent requests, so it knows if the provider has room <i>before</i> asking. If there is room and nobody is in line, the request goes straight through.</p>
+<p>Each provider and model pair has its own <b>lane</b>. It counts recent requests, so it knows if the provider has room <i>before</i> asking. If there is room and nobody is in line, the request goes straight through.</p>
 <p class="because">Asking a full provider wastes time, and at some providers the refused call also uses up your limit. The extra 0.1 seconds is there because the provider starts counting later than we do. Without it we measured 138 refusals. With it, none.</p>
-{{code gateway.lanes:Lane.room_in}}
-{{code gateway.lanes:Lane.take}}</article>
+{{code gateway.lanes:Lane.take}}
+{{code gateway.places:LocalPlaces.claim}}
+<p class="because">With several gateways, the same count lives in Redis. Redis runs the whole script below without interruption, so two gateways can never both take the last place. If Redis is gone, each gateway carries on with its own part of the limit.</p>
+{{code gateway.places:CLAIM}}
+{{code gateway.places:SharedPlaces.claim}}</article>
 <article data-article="4" hidden><h3>4. Wait in line</h3>
 <p>If every target in the tier is full, the request takes a ticket and joins the line in all of them. The first lane with room calls it. Live chats go before batch jobs, but while both are waiting, 1 place in 10 goes to batch.</p>
-<p class="because">Nobody checks the line in a loop. The lane sets one timer for the moment the next place opens, and <code>_pump</code> then calls as many tickets as there are places. The batch share works like a savings jar: every place adds 0.1, and when the jar reaches 1, a batch job gets the turn.</p>
-{{code gateway.lanes:Lane._next}}
-{{code gateway.lanes:Lane._pump}}</article>
+<p class="because">Nobody checks the line in a loop. While somebody is in line, one task sleeps until the next place opens, and then calls as many tickets as there are places. The batch share works like a savings jar: every live place puts in about 0.11, and each full 1 buys a batch job a turn. Batch jobs also get any place live chats leave over.</p>
+<p class="because">With several gateways, one may have only batch jobs while people wait at another. So batch jobs leave a new place alone for 20 ms, which gives live chats everywhere the first turn. Without that, 83 to 87% of live chats were answered. With it, all of them were.</p>
+{{code gateway.lanes:Lane._serve}}
+{{code gateway.lanes:Lane._hand_out}}</article>
 <article data-article="5" hidden><h3>5. Call the provider</h3>
 <p>The router sends the request and waits for the <b>first piece</b> of the answer. If the provider says it is full, the whole lane rests for as long as the provider asked, and the request goes back to step 3 with its old place in line.</p>
 <p class="because">One refusal teaches every other request to stay away, so a full provider is not hammered. Problems with your account, such as an unpaid bill, rest the lane for 60 seconds, because trying again sooner will not help.</p>
@@ -130,6 +138,8 @@
     <tr><th>One async process, no workers</th><td>1,000 answers streaming at once used 33% of one CPU core. The slowest 1% waited 385 ms for the first word, against 307 ms without the gateway.</td><td>One process means one point of failure, and its memory is not shared.</td></tr>
     <tr><th>Use a backup when full</th><td>At twice the limit, a backup answered 100% of requests. Apps that waited and retried by themselves reached 69% at best.</td><td>You need a second account or model, and it may cost more.</td></tr>
     <tr><th>Know the limit in advance</th><td>With the limit in the config, refused calls went from 3,649 to 0. The typical live chat waited 0.4 s, down from 1.3 s.</td><td>You must fill in the limit, and we use about 5% less of a 2 second limit to stay safe.</td></tr>
+    <tr><th>Share the count in Redis</th><td>With two gateways and 80/20 traffic, live chats typically waited 0.3 s. With half the limit each, they waited 2.3 s.</td><td>One more thing to run. When we stopped it halfway, live chats were still all answered, but waited longer.</td></tr>
+    <tr><th>Batch waits 20 ms for new places</th><td>With live chats on one gateway and batch jobs on the other, live chats answered went from 83 to 87% up to 100%.</td><td>If the gateways are far from Redis, 20 ms may be too short. We have only measured on one machine.</td></tr>
     <tr><th>Keep 10% for batch</th><td>With too many live chats, batch jobs answered went from 23% to 69%.</td><td>Live chats answered went from 88% to 80%.</td></tr>
     </tbody>
   </table></div>
@@ -141,9 +151,9 @@
     <tbody>
     <tr><th>0. One gateway</th><td>Streaming from one provider</td><td>Does a gateway slow things down?</td><td class="state">Published</td></tr>
     <tr><th>1. Fallback</th><td>Your own list of providers and models</td><td>A full provider refuses your users</td><td class="state">Published</td></tr>
-    <tr><th>2. Lanes</th><td>Known limits, a line, live before batch, this demo</td><td>Batch jobs push out people who are waiting</td><td class="state">Done, not published yet</td></tr>
-    <tr><th>3. Shared memory</th><td>Redis</td><td>Two gateways would each count to the full limit and go over it together</td><td class="state"><b>Now</b></td></tr>
-    <tr><th>4. Cost tracking</th><td>Kafka, a billing service, PostgreSQL</td><td>Who spent what, without slowing down answers or losing records</td><td class="state">Later</td></tr>
+    <tr><th>2. Lanes</th><td>Known limits, a line, live before batch, this demo</td><td>Batch jobs push out people who are waiting</td><td class="state">Published</td></tr>
+    <tr><th>3. Shared memory</th><td>Redis</td><td>Two gateways would each count to the full limit and go over it together</td><td class="state">Published</td></tr>
+    <tr><th>4. Cost tracking</th><td>Kafka, a billing service, PostgreSQL</td><td>Who spent what, without slowing down answers or losing records</td><td class="state"><b>Now</b></td></tr>
     <tr><th>5. Running it for real</th><td>Admin API, Docker, Kubernetes, Prometheus, Grafana</td><td>Surviving a crash, updating without downtime, seeing trouble early</td><td class="state">Later</td></tr>
     <tr><th>6. Real proof</th><td>A local model through Ollama, a benchmark on cloud machines</td><td>So far every number comes from one laptop and fake providers</td><td class="state">Last</td></tr>
     </tbody>
@@ -153,6 +163,7 @@
   <ul>
     <li>It has never talked to a real provider. All tests use the simulated one.</li>
     <li>With more live chats than places, almost everyone waits close to 3 seconds. Being fair makes all of them slow. We have not solved this yet.</li>
+    <li>Two gateways share a count, but not a line. Live chats go before batch jobs everywhere, but between two live chats on different gateways, the one that came first may not go first.</li>
     <li>It counts requests, not tokens. Real providers limit both.</li>
     <li>It has no login and no user accounts, so it should only run on a private network.</li>
     <li>If the process restarts, it forgets the line and what it has sent.</li>
@@ -163,7 +174,8 @@
   <details><summary>Why not let every app retry with backoff?</summary><p>Retrying decides who gets a place, not how many places there are. Apps can't see each other, so nobody can put people before batch jobs, and every retry is another call to a provider that is already full.</p></details>
   <details><summary>Why can one process handle a thousand streams?</summary><p>Almost all the time is spent waiting for the provider. With async code, a waiting request costs a little memory and no CPU, so one process can hold thousands of them. If the gateway had heavy calculations to do, this would stop being true.</p></details>
   <details><summary>What if the provider fails halfway through an answer?</summary><p>The app gets a clear error in the stream. We don't switch, because another model would start a different answer. Before the first word arrives we can still switch without anyone seeing it.</p></details>
-  <details><summary>What breaks when you run two gateways?</summary><p>Each one counts only its own requests. With a limit of 100, both would send 100, and the provider would refuse half. They need one shared count, which is what Redis is for in stage 3.</p></details>
+  <details><summary>What breaks when you run two gateways?</summary><p>Each one counts only its own requests. With a limit of 100, both would send 100, and the provider would refuse half. Giving each one half works only while the traffic is even: at 80/20 we lost a quarter of the capacity. One shared count in Redis fixes both.</p></details>
+  <details><summary>How do two gateways put live chats first without a shared line?</summary><p>When a place opens, live chats ask for it at once and batch jobs wait 20 ms. No gateway needs to know who is waiting elsewhere. A shared line in Redis would be stricter, but every request would then depend on Redis.</p></details>
   <details><summary>Why does the lane add 0.1 seconds to the limit?</summary><p>We start counting when we send, and the provider starts when the request arrives, slightly later. We were reusing places 0 to 2 ms after we thought they were free, which was too early for the provider.</p></details>
   <details><summary>Why build this when LiteLLM exists?</summary><p>To learn how such a system behaves when providers are full, and to be able to prove it with measurements. LiteLLM supports far more providers and is the better choice for most teams today.</p></details>
 
@@ -175,6 +187,7 @@
     <tr><th><code>src/gateway/config.py</code></th><td>Reads your YAML and refuses to start if something in it is wrong</td></tr>
     <tr><th><code>src/gateway/routing.py</code></th><td>Chooses a provider and reacts when one is full or broken</td></tr>
     <tr><th><code>src/gateway/lanes.py</code></th><td>Keeps the line and counts places for each provider and model</td></tr>
+    <tr><th><code>src/gateway/places.py</code></th><td>Counts the places a provider has left, in memory or in Redis</td></tr>
     <tr><th><code>src/simprovider/app.py</code></th><td>A fake provider with a limit you can set, so tests are free and repeatable</td></tr>
     <tr><th><code>demo/</code></th><td>This site. It uses the gateway's real router and lanes</td></tr>
     <tr><th><code>loadtest/</code></th><td>The experiments behind the numbers on this page</td></tr>

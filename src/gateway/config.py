@@ -20,7 +20,15 @@ class Limit(Strict):
 class Queue(Strict):
     max_waiting: int = Field(default=1000, ge=0)
     # Batch gets this share of the places while live requests are also waiting.
-    batch_share: float = Field(default=0.1, ge=0, le=1)
+    batch_share: float = Field(default=0.1, ge=0, lt=1)
+
+
+class Shared(Strict):
+    """Several gateways count together in Redis."""
+
+    redis_url_env: str = "REDIS_URL"
+    # Without Redis, each gateway uses one part in this many of every limit.
+    gateways: int = Field(ge=1)
 
 
 class Provider(Strict):
@@ -73,6 +81,7 @@ class Config(Strict):
     providers: dict[str, Provider]
     routes: dict[str, Route]
     queue: Queue = Queue()
+    shared: Shared | None = None
 
     @model_validator(mode="after")
     def routes_can_be_served(self) -> Self:
@@ -83,6 +92,8 @@ class Config(Strict):
                     raise ValueError(f"route {name}: unknown provider {target.provider}")
                 if provider.api_key_env and not os.getenv(provider.api_key_env):
                     raise ValueError(f"route {name}: {provider.api_key_env} is not set")
+        if self.shared and not os.getenv(self.shared.redis_url_env):
+            raise ValueError(f"shared: {self.shared.redis_url_env} is not set")
         return self
 
 

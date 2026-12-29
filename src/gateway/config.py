@@ -1,8 +1,9 @@
 """The operator's rules: which providers exist, and what to try for each model name."""
 
 import os
+from decimal import Decimal
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -31,10 +32,26 @@ class Shared(Strict):
     gateways: int = Field(ge=1)
 
 
+class Price(Strict):
+    """US dollars."""
+
+    input_per_million: Decimal = Field(ge=0)
+    output_per_million: Decimal = Field(ge=0)
+
+
+class Records(Strict):
+    """Where to write down what every answer cost."""
+
+    to: Literal["postgres", "kafka"]
+    address_env: str
+    topic: str = "usage"
+
+
 class Provider(Strict):
     base_url: str
     api_key_env: str | None = None
     limits: dict[str, Limit] = {}
+    prices: dict[str, Price] = {}
 
     def headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -82,6 +99,7 @@ class Config(Strict):
     routes: dict[str, Route]
     queue: Queue = Queue()
     shared: Shared | None = None
+    records: Records | None = None
 
     @model_validator(mode="after")
     def routes_can_be_served(self) -> Self:
@@ -94,6 +112,8 @@ class Config(Strict):
                     raise ValueError(f"route {name}: {provider.api_key_env} is not set")
         if self.shared and not os.getenv(self.shared.redis_url_env):
             raise ValueError(f"shared: {self.shared.redis_url_env} is not set")
+        if self.records and not os.getenv(self.records.address_env):
+            raise ValueError(f"records: {self.records.address_env} is not set")
         return self
 
 

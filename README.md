@@ -20,10 +20,23 @@ STREAMS=1000 k6 run loadtest/streams.js
 ./loadtest/priorities.sh                                        # stage 2 experiment
 docker compose up -d redis                                      # for several gateways, and tests
 ./loadtest/replicas.sh                                          # stage 3 experiment
+docker compose up -d postgres kafka                             # for cost records, and tests
+./loadtest/records.sh                                           # stage 4 experiment
 ```
 
 `gateway.example.yaml` shows OpenAI, OpenRouter and a local Ollama model as the last fallback.
 Only the simulated providers have been tested so far.
+
+## Who spent what
+
+Set `prices` and `records` in the config (see `gateway.example.yaml`), and send `x-gateway-user` with
+each request. With `to: kafka`, also run the billing service.
+
+```bash
+export DATABASE_URL=postgresql://llm_lanes@127.0.0.1:5499/llm_lanes KAFKA_SERVERS=127.0.0.1:9392
+uv run python -m billing            # moves records from Kafka to PostgreSQL
+uv run python -m billing.report     # prints tokens and cost per user and model
+```
 
 ## Watch it
 
@@ -139,6 +152,43 @@ What this shows:
 
 Known limits: a live chat waits its turn only within its own gateway, and all of this ran on one
 machine. With real network delay between gateways and Redis, 20 ms may be too short.
+
+## Stage 4: a record of what every answer cost
+
+60 answers a second for 16 seconds. "Direct" writes a row at the end of each answer. "Memory" keeps
+records in a list and writes them to PostgreSQL in groups. "Kafka" sends that list to Kafka, and a
+billing service writes it to PostgreSQL. Missing means the provider finished the answer, but it is not
+in the books. Two runs.
+
+| Trouble | Way | Whole answer p99 | Finished | Missing |
+|---|---|---|---|---|
+| None | No records | 1,114 ms | 961 to 962 | n/a |
+| None | Direct | 1,116 ms | 961 to 962 | 0 |
+| None | Memory | 1,112 to 1,113 ms | 962 | 0 |
+| None | Kafka | 1,115 to 1,116 ms | 961 to 962 | 0 |
+| Table locked for 8 s | Direct | 8,792 to 8,799 ms | 961 to 962 | 10 |
+| Table locked for 8 s | Memory | 1,113 to 1,126 ms | 961 to 962 | 0 |
+| Table locked for 8 s | Kafka | 1,113 ms | 962 | 0 |
+| Table locked, gateway killed | Direct | 2,567 to 2,612 ms | 873 to 875 | 297 to 298 |
+| Table locked, gateway killed | Memory | 1,113 to 1,122 ms | 871 to 874 | 297 |
+| Table locked, gateway killed | Kafka | 1,113 ms | 875 to 878 | 0 to 1 |
+| Billing killed 3 times | Kafka | 1,111 to 1,112 ms | 961 | 0 |
+| Kafka stopped for 8 s | Kafka | 1,113 to 1,114 ms | 962 | 0 |
+
+What this shows:
+
+1. With a healthy database, all three are equally fast. Speed is not a reason to add Kafka.
+2. A list in memory is enough when only the database is in trouble.
+3. Kafka is worth it when the gateway may crash during that trouble. Then memory lost a third of the
+   records.
+4. A crashed billing service loses nothing and counts nothing twice, but the next one starts after about
+   10 seconds. With the client's default of 45 seconds the records looked lost at first.
+5. The first Kafka client, aiokafka 0.15.0, used 57% of a CPU core while Kafka restarted, because it
+   retried without a pause. confluent-kafka used none.
+
+Known limits: answers that were still streaming when the gateway crashed (66 in each run) are never
+written down. When someone leaves halfway, the record says so, but its cost is unknown. Kafka ran as
+one broker, so there was one copy of the data, and a power cut could lose the newest records.
 
 ## License
 

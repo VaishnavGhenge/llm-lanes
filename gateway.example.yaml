@@ -6,6 +6,9 @@ providers:
     # Your account's limit. With it, the gateway waits instead of being refused.
     limits:
       gpt-6-sol: { requests: 500, per_seconds: 60 }
+    # US dollars, from your provider's price page. Without a price, only the tokens are written down.
+    # prices:
+    #   gpt-6-sol: { input_per_million: 0.00, output_per_million: 0.00 }
   openrouter: { base_url: "https://openrouter.ai/api/v1", api_key_env: OPENROUTER_API_KEY }
   ollama: { base_url: "http://127.0.0.1:11434/v1" }
 
@@ -16,6 +19,12 @@ queue:
 # Turn this on when you run several gateways: they count together in Redis. "gateways" is how many
 # you run. If Redis is down, each one uses its own part of every limit.
 # shared: { redis_url_env: REDIS_URL, gateways: 2 }
+
+# Turn this on to write down who used what. Apps say who is asking with "x-gateway-user".
+# "postgres" writes straight to PostgreSQL. "kafka" also needs "python -m billing" running, and
+# keeps the records safe if the gateway crashes while PostgreSQL is stuck.
+# records: { to: postgres, address_env: DATABASE_URL }
+# records: { to: kafka, address_env: KAFKA_SERVERS }
 
 routes:
   coding:

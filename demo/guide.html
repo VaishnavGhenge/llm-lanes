@@ -57,11 +57,21 @@
 
   <h2>Follow one request</h2>
   <p class="lead">Pick a step. The map shows which parts are working, and the code below it is the real code in the project.</p>
-  <div class="map"><svg viewBox="0 0 1000 452" role="img" aria-label="Your app calls llm-lanes. Inside it, app.py passes the request to routing.py, which reads your rules from config.py, asks lanes.py for a place, and then calls a provider. lanes.py counts the places in places.py, which can share the count with other gateways through Redis.">
+  <div class="map"><svg viewBox="0 0 1000 556" role="img" aria-label="Your app calls llm-lanes. Inside it, app.py passes the request to routing.py, which reads your rules from config.py, asks lanes.py for a place, and then calls a provider. lanes.py counts the places in places.py, which can share the count with other gateways through Redis. When the answer is over, meter.py works out the cost and records.py hands it to Kafka. A separate billing service moves it from Kafka to PostgreSQL.">
 <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 8 4 0 8z" fill="context-stroke"/></marker></defs>
 <rect class="process" x="203" y="6" width="487" height="440" rx="12"/><text x="217" y="30" class="caption">llm-lanes, one Python process</text>
 <g class="node " data-on="1 6 7"><rect x="4" y="142" width="130" height="72" rx="8"/><text x="18" y="166" class="name">Your app</text><text x="18" y="185">Uses the same</text><text x="18" y="201">OpenAI format</text></g>
 <g class="node " data-on="1 6 7"><rect x="214" y="142" width="170" height="72" rx="8"/><text x="228" y="166" class="name">app.py</text><text x="228" y="185">Reads the request,</text><text x="228" y="201">streams the answer</text></g>
+<g class="node " data-on="8"><rect x="214" y="244" width="170" height="72" rx="8"/><text x="228" y="268" class="name">meter.py</text><text x="228" y="287">Finds the tokens,</text><text x="228" y="303">works out the cost</text></g>
+<g class="node " data-on="8"><rect x="214" y="362" width="170" height="72" rx="8"/><text x="228" y="386" class="name">records.py</text><text x="228" y="405">Holds a record until</text><text x="228" y="421">someone else has it</text></g>
+<g class="node " data-on="8"><rect x="214" y="478" width="170" height="72" rx="8"/><text x="228" y="502" class="name">Kafka</text><text x="228" y="521">Keeps records safe</text><text x="228" y="537">until they are booked</text></g>
+<g class="node " data-on="8"><rect x="476" y="478" width="190" height="72" rx="8"/><text x="490" y="502" class="name">billing</text><text x="490" y="521">A second program,</text><text x="490" y="537">writes in groups</text></g>
+<g class="node " data-on="8"><rect x="796" y="478" width="200" height="72" rx="8"/><text x="810" y="502" class="name">PostgreSQL</text><text x="810" y="521">The books: one row</text><text x="810" y="537">for each answer</text></g>
+<g class="edge" data-on="8"><path d="M299 214V240" marker-end="url(#tip)"/></g>
+<g class="edge" data-on="8"><path d="M299 316V358" marker-end="url(#tip)"/></g>
+<g class="edge" data-on="8"><path d="M299 434V474" marker-end="url(#tip)"/></g>
+<g class="edge" data-on="8"><path d="M384 514H472" marker-end="url(#tip)"/></g>
+<g class="edge" data-on="8"><path d="M666 514H792" marker-end="url(#tip)"/></g>
 <g class="node " data-on="2 3 4 5 7"><rect x="476" y="142" width="190" height="72" rx="8"/><text x="490" y="166" class="name">routing.py</text><text x="490" y="185">Picks the provider,</text><text x="490" y="201">handles refusals</text></g>
 <g class="node " data-on="2"><rect x="476" y="40" width="190" height="56" rx="8"/><text x="490" y="64" class="name">config.py</text><text x="490" y="83">Your rules, from YAML</text></g>
 <g class="node " data-on="3 4"><rect x="476" y="244" width="190" height="72" rx="8"/><text x="490" y="268" class="name">lanes.py</text><text x="490" y="287">One line per provider</text><text x="490" y="303">and model</text></g>
@@ -90,6 +100,7 @@
 <li><button type="button" data-step="5" aria-pressed="false"><span>5</span>Call the provider</button></li>
 <li><button type="button" data-step="6" aria-pressed="false"><span>6</span>Stream the words</button></li>
 <li><button type="button" data-step="7" aria-pressed="false"><span>7</span>Or say no, clearly</button></li>
+<li><button type="button" data-step="8" aria-pressed="false"><span>8</span>Write down the cost</button></li>
     </ol>
     <section>
 <article data-article="1"><h3>1. The app asks</h3>
@@ -127,11 +138,24 @@
 <p class="because">A quick, honest no is better than a request that hangs. The headers mean you can debug one slow request without searching through logs.</p>
 {{code gateway.routing:Router.dispatch}}
 {{code gateway.app:explain}}</article>
+<article data-article="8" hidden><h3>8. Write down the cost</h3>
+<p>The provider only counts tokens in a streamed answer if you ask, so the gateway always asks. It reads the count as it passes by, multiplies it by your price, and makes one <b>record</b>: who asked (from the <code>x-gateway-user</code> header), which model answered, and what it cost. If your app did not ask for the count, it doesn't see it.</p>
+<p class="because">Some apps crash on a message without words in it. And when we don't know the cost, because the reader left halfway or you set no price, we write "unknown" and not zero.</p>
+{{code gateway.meter:Meter.close}}
+<p>The record goes into a list in memory, and the answer is finished. A separate task hands the list over and tries again until it works. So nobody ever waits for the books.</p>
+<p class="because">The simplest version, where each answer writes its own row, was just as fast while the database was healthy. But when we locked the table for 8 seconds, connections stayed open for up to 8.8 seconds and 10 records were lost.</p>
+{{code gateway.records:deliver}}
+{{code gateway.records:Outbox._send}}
+<p>You choose where the list goes: straight to PostgreSQL, or to <b>Kafka</b> first. Kafka takes it almost at once and keeps it outside the gateway, and the billing service moves it to PostgreSQL when it can.</p>
+<p class="because">A list in memory is gone when the process crashes. With the table locked and the gateway killed, about 300 records were lost without Kafka, and at most 1 with it. If you can live with that risk, you don't need Kafka.</p>
+{{code billing.__main__:run}}
+<p class="because">The billing service first writes, and then tells Kafka it is done. If it crashes in between, the same records come again. Each one has its own id, and the database skips ids it already has, so nobody is billed twice.</p>
+{{code gateway.ledger:INSERT}}</article>
     </section>
   </div>
 
   <h2>What we decided, and what it cost</h2>
-  <p class="lead">All measured on one laptop with simulated providers, one run each.</p>
+  <p class="lead">All measured on one laptop with simulated providers.</p>
   <div class="wide"><table>
     <thead><tr><th>Decision</th><th>What the measurement showed</th><th>What we gave up</th></tr></thead>
     <tbody>
@@ -140,6 +164,9 @@
     <tr><th>Know the limit in advance</th><td>With the limit in the config, refused calls went from 3,649 to 0. The typical live chat waited 0.4 s, down from 1.3 s.</td><td>You must fill in the limit, and we use about 5% less of a 2 second limit to stay safe.</td></tr>
     <tr><th>Share the count in Redis</th><td>With two gateways and 80/20 traffic, live chats typically waited 0.3 s. With half the limit each, they waited 2.3 s.</td><td>One more thing to run. When we stopped it halfway, live chats were still all answered, but waited longer.</td></tr>
     <tr><th>Batch waits 20 ms for new places</th><td>With live chats on one gateway and batch jobs on the other, live chats answered went from 83 to 87% up to 100%.</td><td>If the gateways are far from Redis, 20 ms may be too short. We have only measured on one machine.</td></tr>
+    <tr><th>Never let an answer wait for the books</th><td>With the table locked for 8 seconds, connections stayed open for up to 8.8 seconds if each answer wrote its own row. With a list in memory, nobody noticed.</td><td>The books are slightly behind, and a crash loses what is still in memory.</td></tr>
+    <tr><th>Kafka between gateway and database</th><td>Database locked and gateway killed: about 300 of 870 records lost without Kafka, at most 1 with it.</td><td>Two more programs to run, and about 580 MB of memory for Kafka. For a small team, straight to PostgreSQL is enough.</td></tr>
+    <tr><th>A different Kafka client</th><td>When Kafka restarted, the first client (aiokafka) used 57% of the CPU core that streams the answers, just by retrying. The second one (confluent-kafka) used none.</td><td>It is written in C, so it is harder to look inside when something goes wrong.</td></tr>
     <tr><th>Keep 10% for batch</th><td>With too many live chats, batch jobs answered went from 23% to 69%.</td><td>Live chats answered went from 88% to 80%.</td></tr>
     </tbody>
   </table></div>
@@ -153,8 +180,8 @@
     <tr><th>1. Fallback</th><td>Your own list of providers and models</td><td>A full provider refuses your users</td><td class="state">Published</td></tr>
     <tr><th>2. Lanes</th><td>Known limits, a line, live before batch, this demo</td><td>Batch jobs push out people who are waiting</td><td class="state">Published</td></tr>
     <tr><th>3. Shared memory</th><td>Redis</td><td>Two gateways would each count to the full limit and go over it together</td><td class="state">Published</td></tr>
-    <tr><th>4. Cost tracking</th><td>Kafka, a billing service, PostgreSQL</td><td>Who spent what, without slowing down answers or losing records</td><td class="state"><b>Now</b></td></tr>
-    <tr><th>5. Running it for real</th><td>Admin API, Docker, Kubernetes, Prometheus, Grafana</td><td>Surviving a crash, updating without downtime, seeing trouble early</td><td class="state">Later</td></tr>
+    <tr><th>4. Cost tracking</th><td>Kafka, a billing service, PostgreSQL</td><td>Who spent what, without slowing down answers or losing records</td><td class="state">Published</td></tr>
+    <tr><th>5. Running it for real</th><td>Admin API, Docker, Kubernetes, Prometheus, Grafana</td><td>Surviving a crash, updating without downtime, seeing trouble early</td><td class="state"><b>Now</b></td></tr>
     <tr><th>6. Real proof</th><td>A local model through Ollama, a benchmark on cloud machines</td><td>So far every number comes from one laptop and fake providers</td><td class="state">Last</td></tr>
     </tbody>
   </table></div>
@@ -164,7 +191,11 @@
     <li>It has never talked to a real provider. All tests use the simulated one.</li>
     <li>With more live chats than places, almost everyone waits close to 3 seconds. Being fair makes all of them slow. We have not solved this yet.</li>
     <li>Two gateways share a count, but not a line. Live chats go before batch jobs everywhere, but between two live chats on different gateways, the one that came first may not go first.</li>
-    <li>It counts requests, not tokens. Real providers limit both.</li>
+    <li>It stays under limits by counting requests, not tokens. Real providers limit both.</li>
+    <li>If the gateway crashes, answers that were still streaming are not in the books, though a provider may charge for them. In our test that was 66 answers.</li>
+    <li>Kafka runs as one broker here, so there is one copy. It confirms a record before it is forced to disk, so a power cut could lose the newest ones. Real setups use three brokers.</li>
+    <li>It believes whatever name an app puts in <code>x-gateway-user</code>.</li>
+    <li>Many providers charge less for input they have seen before. We count it at the full price.</li>
     <li>It has no login and no user accounts, so it should only run on a private network.</li>
     <li>If the process restarts, it forgets the line and what it has sent.</li>
   </ul>
@@ -176,6 +207,9 @@
   <details><summary>What if the provider fails halfway through an answer?</summary><p>The app gets a clear error in the stream. We don't switch, because another model would start a different answer. Before the first word arrives we can still switch without anyone seeing it.</p></details>
   <details><summary>What breaks when you run two gateways?</summary><p>Each one counts only its own requests. With a limit of 100, both would send 100, and the provider would refuse half. Giving each one half works only while the traffic is even: at 80/20 we lost a quarter of the capacity. One shared count in Redis fixes both.</p></details>
   <details><summary>How do two gateways put live chats first without a shared line?</summary><p>When a place opens, live chats ask for it at once and batch jobs wait 20 ms. No gateway needs to know who is waiting elsewhere. A shared line in Redis would be stricter, but every request would then depend on Redis.</p></details>
+  <details><summary>Do you really need Kafka here?</summary><p>Only if losing records is not acceptable. A list in memory already protects against a slow or stopped database. Kafka helps when the gateway also crashes during that time. We measured both, and small teams can leave Kafka out.</p></details>
+  <details><summary>What if the billing service crashes after writing but before telling Kafka?</summary><p>The records are delivered again. Each has an id, and the database ignores ids it knows. This is called "at least once delivery with an idempotent write". Getting it delivered exactly once is much harder, and not needed.</p></details>
+  <details><summary>How fast does another billing service take over?</summary><p>After about 10 seconds. Kafka waits that long before it decides the first one is dead. The default is 45 seconds, and we first mistook that wait for lost records. Set it too low, and a short pause looks like a crash.</p></details>
   <details><summary>Why does the lane add 0.1 seconds to the limit?</summary><p>We start counting when we send, and the provider starts when the request arrives, slightly later. We were reusing places 0 to 2 ms after we thought they were free, which was too early for the provider.</p></details>
   <details><summary>Why build this when LiteLLM exists?</summary><p>To learn how such a system behaves when providers are full, and to be able to prove it with measurements. LiteLLM supports far more providers and is the better choice for most teams today.</p></details>
 
@@ -188,6 +222,10 @@
     <tr><th><code>src/gateway/routing.py</code></th><td>Chooses a provider and reacts when one is full or broken</td></tr>
     <tr><th><code>src/gateway/lanes.py</code></th><td>Keeps the line and counts places for each provider and model</td></tr>
     <tr><th><code>src/gateway/places.py</code></th><td>Counts the places a provider has left, in memory or in Redis</td></tr>
+    <tr><th><code>src/gateway/meter.py</code></th><td>Reads the token count in an answer and works out the cost</td></tr>
+    <tr><th><code>src/gateway/records.py</code></th><td>Holds records in memory and hands them to Kafka or PostgreSQL</td></tr>
+    <tr><th><code>src/gateway/ledger.py</code></th><td>The table in PostgreSQL, and the one way to write to it</td></tr>
+    <tr><th><code>src/billing/</code></th><td>The billing service, and a report of who spent what</td></tr>
     <tr><th><code>src/simprovider/app.py</code></th><td>A fake provider with a limit you can set, so tests are free and repeatable</td></tr>
     <tr><th><code>demo/</code></th><td>This site. It uses the gateway's real router and lanes</td></tr>
     <tr><th><code>loadtest/</code></th><td>The experiments behind the numbers on this page</td></tr>

@@ -10,7 +10,7 @@ from collections import deque
 from dataclasses import dataclass
 
 import orjson
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 
@@ -71,7 +71,7 @@ class Simulator:
         frees_at = window[len(window) - limit] + self.settings.window_seconds
         return max(1, math.ceil(frees_at - now))
 
-    async def generate(self, completion_id: str):
+    async def generate(self, completion_id: str, count_tokens: bool):
         chunks = self.settings.chunks
         self.stats["active"] += 1
         try:
@@ -79,14 +79,17 @@ class Simulator:
                 delta = {"index": 0, "delta": {"content": f"{word} "}}
                 yield sse({"id": completion_id, "choices": [delta]})
                 await asyncio.sleep(self.settings.chunk_seconds)
-            usage = {"prompt_tokens": 10, "completion_tokens": chunks, "total_tokens": 10 + chunks}
-            yield sse({"id": completion_id, "choices": [], "usage": usage})
+            if count_tokens:
+                usage = {"prompt_tokens": 10, "completion_tokens": chunks}
+                yield sse({"id": completion_id, "choices": [], "usage": usage})
             yield b"data: [DONE]\n\n"
             self.stats["completed"] += 1
         finally:
             self.stats["active"] -= 1
 
-    async def chat_completions(self) -> Response:
+    async def chat_completions(self, request: Request) -> Response:
+        payload = orjson.loads(await request.body())
+        options = payload.get("stream_options") or {}
         if wait := self.seconds_until_room():
             self.stats["rejected"] += 1
             await asyncio.sleep(self.settings.reject_seconds)
@@ -97,7 +100,8 @@ class Simulator:
         # which is what the load tests measure.
         await asyncio.sleep(self.settings.first_token_seconds)
         return StreamingResponse(
-            self.generate(f"sim-{uuid.uuid4().hex}"), media_type="text/event-stream"
+            self.generate(f"sim-{uuid.uuid4().hex}", bool(options.get("include_usage"))),
+            media_type="text/event-stream",
         )
 
 

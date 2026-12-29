@@ -89,6 +89,12 @@ def dies_midway():
 
 
 @pytest.fixture
+async def client():
+    async with aiohttp.ClientSession() as session:
+        yield session
+
+
+@pytest.fixture
 async def ask():
     """Run a gateway in front of the given providers and send it requests."""
     async with contextlib.AsyncExitStack() as stack:

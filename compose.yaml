@@ -4,3 +4,30 @@ services:
     container_name: llm-lanes-redis
     command: redis-server --save "" --appendonly no
     ports: ["127.0.0.1:6399:6379"]
+
+  # No password, so it only listens on this machine.
+  postgres:
+    image: postgres:18
+    container_name: llm-lanes-postgres
+    environment: { POSTGRES_DB: llm_lanes, POSTGRES_USER: llm_lanes, POSTGRES_HOST_AUTH_METHOD: trust }
+    ports: ["127.0.0.1:5499:5432"]
+
+  kafka:
+    image: apache/kafka:4.4.0
+    container_name: llm-lanes-kafka
+    environment:
+      KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: APPS://:9392,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: APPS://127.0.0.1:9392
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: APPS:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: APPS
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_NUM_PARTITIONS: 3
+      # One broker, so there is only one copy of everything.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    ports: ["127.0.0.1:9392:9392"]

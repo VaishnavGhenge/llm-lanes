@@ -2,7 +2,7 @@
 
 import math
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 import aiohttp
@@ -11,7 +11,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response, StreamingResponse
 
 from gateway.config import Config, load_config
+from gateway.ledger import Ledger
+from gateway.meter import Books, Meter, ask_for_usage, wants_usage
 from gateway.places import Priority
+from gateway.records import Kafka, Outbox
 from gateway.routing import Answer, ClientGone, NoCapacity, Router
 
 CLIENT_CLOSED_REQUEST = 499
@@ -22,11 +25,15 @@ def error(status: int, code: str, message: str, headers: dict[str, str] | None =
     return Response(body, status_code=status, media_type="application/json", headers=headers)
 
 
-async def relay(answer: Answer) -> AsyncIterator[bytes]:
+async def relay(answer: Answer, meter: Meter | None = None) -> AsyncIterator[bytes]:
+    complete = False
     try:
-        yield answer.first_chunk
+        yield meter.read(answer.first_chunk) if meter else answer.first_chunk
         async for chunk in answer.response.content.iter_any():
-            yield chunk
+            yield meter.read(chunk) if meter else chunk
+        complete = True
+        if meter:
+            yield meter.rest()
     except (aiohttp.ClientError, TimeoutError):
         if answer.response.content_type != "text/event-stream":
             raise
@@ -34,6 +41,8 @@ async def relay(answer: Answer) -> AsyncIterator[bytes]:
         yield b"data: " + orjson.dumps({"error": failure}) + b"\n\n"
     finally:
         answer.response.close()
+        if meter:
+            await meter.close(complete)
 
 
 def explain(answer: Answer) -> dict[str, str]:
@@ -46,7 +55,18 @@ def explain(answer: Answer) -> dict[str, str]:
     }
 
 
-def create_app(config: Config | None = None) -> FastAPI:
+def open_books(config: Config) -> Books | None:
+    if config.records is None:
+        return None
+    address = os.environ[config.records.address_env]
+    return Outbox(
+        Kafka(address, config.records.topic) if config.records.to == "kafka" else Ledger(address)
+    )
+
+
+def create_app(
+    config: Config | None = None, open_books: Callable[[Config], Books | None] = open_books
+) -> FastAPI:
     config = config or load_config(os.getenv("GATEWAY_CONFIG", "gateway.yaml"))
 
     @asynccontextmanager
@@ -55,8 +75,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         connector = aiohttp.TCPConnector(limit=0)
         async with aiohttp.ClientSession(connector=connector, timeout=timeout) as http:
             app.state.router = Router(config, http)
+            app.state.books = books = open_books(config)
             yield
             await app.state.router.close()
+            if books:
+                await books.close()
 
     app = FastAPI(lifespan=lifespan)
 
@@ -74,9 +97,13 @@ def create_app(config: Config | None = None) -> FastAPI:
         except ValueError:
             return error(400, "bad_request", "x-gateway-priority must be interactive or batch")
 
+        books = request.app.state.books
         try:
             answer = await request.app.state.router.dispatch(
-                route, payload, priority, request.is_disconnected
+                route,
+                ask_for_usage(payload) if books else payload,
+                priority,
+                request.is_disconnected,
             )
         except NoCapacity as full:
             headers = {
@@ -87,8 +114,19 @@ def create_app(config: Config | None = None) -> FastAPI:
         except ClientGone:
             return Response(status_code=CLIENT_CLOSED_REQUEST)
 
+        meter = None
+        if books and answer.response.status == 200:
+            target = answer.target
+            meter = Meter(
+                books,
+                answer,
+                config.providers[target.provider].prices.get(target.model),
+                user_name=request.headers.get("x-gateway-user", "unknown"),
+                route=payload["model"],
+                show_usage=wants_usage(payload),
+            )
         return StreamingResponse(
-            relay(answer),
+            relay(answer, meter),
             status_code=answer.response.status,
             media_type=answer.response.content_type,
             headers=explain(answer),

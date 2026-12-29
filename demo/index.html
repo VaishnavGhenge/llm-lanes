@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llm-lanes demo</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  .controls { display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: end; margin: 14px 0; padding: 12px 0; border-block: 1px solid var(--line); }
+  .controls label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+  .controls b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .controls input[type=range] { width: 170px; accent-color: var(--ink); }
+  .controls .check { display: flex; gap: 8px; align-items: center; color: var(--ink); }
+  .presets { display: flex; gap: 8px; margin-left: auto; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: var(--muted); margin-bottom: 14px; }
+  .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; background: var(--c); }
+  .legend .own::before { background: var(--live); outline: 2px solid var(--ink); outline-offset: 2px; margin: 0 10px 0 4px; }
+  .legend .x::before { content: "\00d7"; background: none; color: var(--lost); font-weight: 700; font-size: 17px; line-height: 10px; }
+  .sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 20px; }
+  .why { min-height: 4.5em; margin-top: 6px; color: var(--muted); font-size: 14px; }
+  canvas { display: block; width: 100%; height: 270px; }
+  .chat { height: 160px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin: 12px 0 14px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); }
+  .chat > :first-child { margin-top: auto; }
+  .chat p { max-width: 85%; padding: 6px 11px; border-radius: 12px; overflow-wrap: anywhere; font-size: 14px; }
+  .chat .empty { max-width: none; padding: 0; color: var(--muted); }
+  .chat .you { align-self: flex-end; background: var(--ink); color: var(--page); }
+  .chat .reply { align-self: flex-start; background: var(--surface); border: 1px solid var(--line); }
+  .chat .reply:empty { display: none; }
+  .chat small { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .chat .failed { color: var(--ink); }
+  .chat .failed::before { content: "\00d7"; color: var(--lost); font-weight: 700; margin-right: 6px; }
+  .composer { display: flex; gap: 10px; margin: 0 0 16px; }
+  .composer input { flex: 1; min-width: 0; font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--edge); border-radius: 8px; padding: 10px 14px; }
+  .composer button { font-size: 15px; padding: 0 20px; background: var(--ink); color: var(--page); border-color: var(--ink); border-radius: 8px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; font-variant-numeric: tabular-nums; }
+  th { text-align: left; font-weight: 400; font-size: 13px; color: var(--muted); padding: 6px 0; }
+  thead th:not(:first-child), td { text-align: right; }
+  td { font-size: 19px; font-weight: 600; padding: 6px 0; }
+  tbody tr { border-top: 1px solid var(--line); }
+  #tip { position: fixed; pointer-events: none; background: var(--ink); color: var(--page); font-size: 12px; padding: 4px 8px; border-radius: 5px; opacity: 0; }
+  #lost-connection { color: var(--lost); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <nav><a href="/" aria-current="page">Watch it</a><a href="/guide">How it works</a></nav>
+  <h1>What happens when an AI provider is full</h1>
+  <p class="lead">Both sides get the same requests at the same moment, and the same provider limit. Each dot is one request. The only difference is who decides what goes next, unless you give llm-lanes a backup provider too.</p>
+
+  <form class="controls" id="controls">
+    <label>Live chats <span><b data-for="live"></b> a second</span><input type="range" name="live" min="0" max="80" step="5"></label>
+    <label>Batch jobs <span><b data-for="batch"></b> a second</span><input type="range" name="batch" min="0" max="80" step="5"></label>
+    <label>Provider accepts <span><b data-for="limit"></b> a second</span><input type="range" name="limit" min="5" max="100" step="5"></label>
+    <label class="check"><input type="checkbox" name="backup"> Backup provider</label>
+    <label class="check"><input type="checkbox" name="batch_share"> Keep 10% for batch</label>
+    <div class="presets">
+      <button type="button" data-preset='{"live":20,"batch":15}'>Quiet</button>
+      <button type="button" data-preset='{"live":30,"batch":40}'>Busy</button>
+      <button type="button" data-preset='{"live":60,"batch":10}'>Too many chats</button>
+    </div>
+  </form>
+
+  <form class="composer" id="composer">
+    <input name="text" aria-label="Your message" placeholder="Join the crowd: send a live chat message both ways at once" maxlength="2000" autocomplete="off" required>
+    <button>Send</button>
+  </form>
+
+  <div class="legend">
+    <span style="--c:var(--live)">Live chat, gives up after 3 seconds</span>
+    <span style="--c:var(--batch)">Batch job, gives up after 8 seconds</span>
+    <span class="own">Your message</span>
+    <span class="x">Gave up without an answer</span>
+    <span id="lost-connection" hidden>Disconnected. Is the demo still running?</span>
+  </div>
+
+  <div class="sides">
+    <section data-side="alone">
+      <h2>Each app retries on its own</h2>
+      <p class="why"></p>
+      <canvas role="img" aria-label="Requests waiting and being answered when each app retries on its own"></canvas>
+    </section>
+    <section data-side="gateway">
+      <h2>Apps go through llm-lanes</h2>
+      <p class="why"></p>
+      <canvas role="img" aria-label="Requests waiting in line and being answered through llm-lanes"></canvas>
+    </section>
+  </div>
+</main>
+<div id="tip" role="status"></div>
+
+<script>
+const DEFAULTS = { live: 30, batch: 40, limit: 50, backup: false, batch_share: true };
+const form = document.querySelector('#controls');
+const tip = document.querySelector('#tip');
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+let colors = {};
+function readColors() {
+  const probe = document.body.appendChild(document.createElement('i'));
+  for (const name of ['live', 'batch', 'lost', 'ink', 'muted', 'line', 'edge', 'surface']) {
+    probe.style.color = `var(--${name})`;
+    colors[name] = getComputedStyle(probe).color;
+  }
+  probe.remove();
+}
+readColors();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', readColors);
+
+const percent = (x) => (x == null ? 'none' : `${Math.round(x * 100)}%`);
+const seconds = (x) => (x == null ? 'none' : `${x.toFixed(1)} s`);
+
+class Side {
+  constructor(section) {
+    this.name = section.dataset.side;
+    this.canvas = section.querySelector('canvas');
+    this.why = section.querySelector('.why');
+    this.dots = new Map();
+    this.ghosts = [];
+    this.own = new Set();
+    this.canvas.insertAdjacentHTML('beforebegin', '<div class="chat" role="log" tabindex="0"><p class="empty">Your conversation appears here.</p></div>');
+    this.log = section.querySelector('.chat');
+    this.log.setAttribute('aria-label', section.querySelector('h2').textContent);
+    section.insertAdjacentHTML('beforeend', `
+      <table><thead><tr><th>Last 10 seconds</th><th>Live chats</th><th>Batch jobs</th></tr></thead><tbody>
+      <tr><th>Answered</th><td data-v="live.answered"></td><td data-v="batch.answered"></td></tr>
+      <tr><th>Typical wait for the first word</th><td data-v="live.wait"></td><td data-v="batch.wait"></td></tr>
+      <tr><th>Calls the provider refused, a second</th><td colspan="2" data-v="refused"></td></tr></tbody></table>`);
+    this.cells = Object.fromEntries([...section.querySelectorAll('[data-v]')].map((c) => [c.dataset.v, c]));
+    this.canvas.addEventListener('pointermove', (e) => this.hover(e));
+    this.canvas.addEventListener('pointerleave', () => { tip.style.opacity = 0; });
+  }
+
+  update(frame, controls) {
+    this.controls = controls;
+    const now = performance.now();
+    const seen = new Set();
+    this.counts = { waitingLive: 0, waitingBatch: 0, a: 0, b: 0 };
+    for (const [id, batch, provider] of frame.jobs) {
+      seen.add(id);
+      let dot = this.dots.get(id);
+      if (!dot) this.dots.set(id, (dot = { id, batch, born: now, x: -8, y: 60 + ((id * 97) % 230) }));
+      if (provider && !dot.provider) dot.answeredAt = now;
+      dot.provider = provider;
+      this.counts[provider ?? (batch ? 'waitingBatch' : 'waitingLive')]++;
+    }
+    const lost = new Set(frame.lost);
+    for (const [id, dot] of this.dots) {
+      if (seen.has(id)) continue;
+      if (lost.has(id)) this.ghosts.push({ x: dot.x, y: dot.y, at: now });
+      this.dots.delete(id);
+    }
+    for (const kind of ['live', 'batch']) {
+      this.cells[`${kind}.answered`].textContent = percent(frame[kind].answered);
+      this.cells[`${kind}.wait`].textContent = seconds(frame[kind].wait);
+    }
+    this.cells.refused.textContent = Math.round(frame.refused);
+    if (!this.explainedAt || now - this.explainedAt > 1500) {
+      this.why.textContent = this.explain(frame, controls);
+      this.explainedAt = now;
+    }
+  }
+
+  say(tag, className, text = '') {
+    const element = Object.assign(document.createElement(tag), { className, textContent: text });
+    this.log.querySelector('.empty')?.remove();
+    this.log.append(element);
+    this.log.scrollTop = this.log.scrollHeight;
+    return element;
+  }
+
+  ask(text) {
+    this.say('p', 'you', text);
+    const reply = this.say('p', 'reply');
+    const status = this.say('small', '', 'Waiting for the first word');
+    status.setAttribute('aria-live', 'off');
+    const asked = performance.now();
+    let refused = 0, settled = false;
+    const tries = () => (refused ? `, refused ${refused === 1 ? 'once' : `${refused} times`}` : '');
+    const clock = setInterval(() => {
+      status.textContent = `Waiting for the first word, ${((performance.now() - asked) / 1000).toFixed(1)} s${tries()}`;
+    }, 100);
+    const settle = (message, failed) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(clock);
+      status.textContent = message;
+      status.classList.toggle('failed', Boolean(failed));
+    };
+    return (event) => {
+      if (event.kind === 'refused') refused++;
+      if (event.kind === 'answering') settle(`First word after ${event.waited.toFixed(1)} s${tries()}${event.provider === 'b' ? ', from the backup' : ''}`);
+      if (event.kind === 'gave_up') settle(`No answer. Gave up after ${event.waited.toFixed(1)} s${tries()}`, true);
+      if (event.kind === 'end') settle('Stopped, because the settings changed', true);
+      if (event.kind === 'word') { reply.textContent += event.text; this.log.scrollTop = this.log.scrollHeight; }
+    };
+  }
+
+  explain(frame, c) {
+    const { waitingLive, waitingBatch } = this.counts;
+    const demand = c.live + c.batch;
+    if (demand <= c.limit) return `There is room for all ${demand} requests a second, so nobody has to wait and both sides behave the same.`;
+    if (this.name === 'alone') {
+      return `${demand} requests a second arrive for ${c.limit} places. Nobody keeps a line: each app gets refused, waits a random time and tries again. A live chat has no advantage, and getting in is down to luck.`;
+    }
+    if (c.backup) {
+      return demand <= 2 * c.limit
+        ? `When provider A is full, the next request goes straight to provider B. Nobody needs to wait, because the backup adds the missing places.`
+        : `Both providers are full. The backup doubles the places, and the line decides who gets the next one.`;
+    }
+    if (c.live > c.limit * (c.batch_share ? 0.9 : 1)) {
+      return `There are more live chats than places, so some must give up whatever we do. ` +
+        (c.batch_share ? `Batch jobs still get 1 place in 10, so they never stop completely.` : `Live chats always go first, so batch jobs get almost nothing.`);
+    }
+    return `Provider A is full, but the gateway knows its limit and never asks too early. Live chats go first (${waitingLive} waiting). Batch jobs get the places that are left (${waitingBatch} waiting), and some give up if this goes on.`;
+  }
+
+  layout(width, height) {
+    const top = 34;
+    const split = Math.round(width * 0.56);
+    const waiting = [...this.dots.values()].filter((d) => !d.provider);
+    const spacing = (count, w, h) => {
+      let step = 12;
+      while (step > 4 && Math.floor(w / step) * Math.floor(h / step) < count) step--;
+      return step;
+    };
+    if (this.name === 'alone') {
+      for (const d of waiting) {
+        d.tx = 10 + ((d.id * 7919) % 1000) / 1000 * (split - 40);
+        d.ty = top + 8 + ((d.id * 104729) % 1000) / 1000 * (height - top - 22);
+      }
+    } else {
+      const step = spacing(waiting.length, split - 30, height - top - 10);
+      const rows = Math.floor((height - top - 10) / step);
+      waiting.sort((p, q) => p.batch - q.batch || p.id - q.id);
+      waiting.forEach((d, i) => {
+        d.tx = split - 26 - Math.floor(i / rows) * step;
+        d.ty = top + 8 + (i % rows) * step;
+      });
+    }
+    const backup = this.name === 'gateway' && this.controls?.backup;
+    const boxHeight = backup ? (height - top - 14) / 2 : height - top;
+    this.boxes = [{ name: 'a', label: 'Provider A', x: split, y: top, w: width - split, h: boxHeight }];
+    if (backup) this.boxes.push({ name: 'b', label: 'Provider B, backup', x: split, y: top + boxHeight + 14, w: width - split, h: boxHeight });
+    for (const box of this.boxes) {
+      const taken = (this.slots ??= {})[box.name] ??= [];
+      const step = spacing(taken.length, box.w - 20, box.h - 32);
+      const columns = Math.floor((box.w - 20) / step);
+      for (let i = 0; i < taken.length; i++) if (taken[i] && !(this.dots.get(taken[i])?.provider === box.name)) taken[i] = 0;
+      for (const d of this.dots.values()) {
+        if (d.provider !== box.name) continue;
+        if (d.slot == null) { const free = taken.indexOf(0); d.slot = free < 0 ? taken.length : free; taken[d.slot] = d.id; }
+        d.tx = box.x + 16 + (d.slot % columns) * step;
+        d.ty = box.y + 34 + Math.floor(d.slot / columns) * step;
+      }
+    }
+    return { split };
+  }
+
+  draw(now) {
+    const { canvas } = this;
+    const width = canvas.clientWidth, height = canvas.clientHeight, ratio = devicePixelRatio;
+    if (canvas.width !== Math.round(width * ratio)) { canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio); }
+    const g = canvas.getContext('2d');
+    g.setTransform(ratio, 0, 0, ratio, 0, 0);
+    g.clearRect(0, 0, width, height);
+    const { split } = this.layout(width, height);
+    g.font = '13px system-ui, sans-serif';
+    g.fillStyle = colors.muted;
+    const waiting = this.counts ? this.counts.waitingLive + this.counts.waitingBatch : 0;
+    g.fillText(`Waiting for the first word: ${waiting}`, 4, 18);
+    for (const box of this.boxes) {
+      g.strokeStyle = colors.edge;
+      g.beginPath(); g.roundRect(box.x + .5, box.y + .5, box.w - 1, box.h - 1, 8); g.stroke();
+      g.fillStyle = colors.muted;
+      g.fillText(`${box.label}, answering ${this.counts?.[box.name] ?? 0}`, box.x + 12, box.y + 20);
+    }
+    const pull = calm.matches ? 1 : 0.16;
+    for (const d of this.dots.values()) {
+      d.x += (d.tx - d.x) * pull;
+      d.y += (d.ty - d.y) * pull;
+      g.fillStyle = d.batch ? colors.batch : colors.live;
+      g.beginPath(); g.arc(d.x, d.y, 4, 0, 7); g.fill();
+    }
+    g.lineWidth = 2;
+    for (const id of this.own) {
+      const d = this.dots.get(id);
+      if (!d) continue;
+      g.fillStyle = colors.live; g.strokeStyle = colors.surface;
+      g.beginPath(); g.arc(d.x, d.y, 7, 0, 7); g.fill(); g.stroke();
+      g.strokeStyle = colors.ink;
+      g.beginPath(); g.arc(d.x, d.y, 10, 0, 7); g.stroke();
+    }
+    this.ghosts = this.ghosts.filter((s) => now - s.at < 900);
+    g.strokeStyle = colors.lost; g.lineWidth = 2;
+    for (const s of this.ghosts) {
+      g.globalAlpha = 1 - (now - s.at) / 900;
+      g.beginPath(); g.moveTo(s.x - 4, s.y - 4); g.lineTo(s.x + 4, s.y + 4); g.moveTo(s.x + 4, s.y - 4); g.lineTo(s.x - 4, s.y + 4); g.stroke();
+    }
+    g.globalAlpha = 1; g.lineWidth = 1;
+  }
+
+  hover(event) {
+    const box = this.canvas.getBoundingClientRect();
+    const x = event.clientX - box.left, y = event.clientY - box.top;
+    let best, near = 12;
+    for (const d of this.dots.values()) { const gap = Math.hypot(d.x - x, d.y - y); if (gap < near) { near = gap; best = d; } }
+    tip.style.opacity = best ? 1 : 0;
+    if (!best) return;
+    const waited = ((best.answeredAt ?? performance.now()) - best.born) / 1000;
+    tip.textContent = `${this.own.has(best.id) ? 'Your message' : best.batch ? 'Batch job' : 'Live chat'}, ${best.provider ? 'answered after' : 'waiting'} ${waited.toFixed(1)} s`;
+    tip.style.left = `${Math.min(event.clientX + 12, innerWidth - 200)}px`;
+    tip.style.top = `${event.clientY + 14}px`;
+  }
+
+  reset() { this.dots.clear(); this.ghosts = []; this.slots = {}; this.own.clear(); this.explainedAt = 0; }
+}
+
+const sides = [...document.querySelectorAll('section')].map((s) => new Side(s));
+let source, restart, experiment;
+
+function controls() {
+  const read = {};
+  for (const input of form.elements) if (input.name) read[input.name] = input.type === 'checkbox' ? input.checked : Number(input.value);
+  return read;
+}
+function show(values) {
+  for (const [name, value] of Object.entries(values)) {
+    const input = form.elements[name];
+    if (input.type === 'checkbox') input.checked = value; else input.value = value;
+  }
+  label();
+}
+function label() {
+  for (const b of form.querySelectorAll('[data-for]')) b.textContent = form.elements[b.dataset.for].value;
+}
+function run() {
+  source?.close();
+  sides.forEach((s) => s.reset());
+  experiment = crypto.randomUUID();
+  source = new EventSource(`/events?id=${experiment}&controls=${encodeURIComponent(JSON.stringify(controls()))}`);
+  source.onopen = () => { document.querySelector('#lost-connection').hidden = true; };
+  source.onerror = () => { document.querySelector('#lost-connection').hidden = false; };
+  source.onmessage = (event) => {
+    const frame = JSON.parse(event.data);
+    for (const side of sides) side.update(frame[side.name], frame.controls);
+  };
+}
+form.addEventListener('input', () => { label(); clearTimeout(restart); restart = setTimeout(run, 250); });
+form.addEventListener('click', (e) => { if (e.target.dataset.preset) { show(JSON.parse(e.target.dataset.preset)); run(); } });
+
+async function send(text) {
+  const listeners = Object.fromEntries(sides.map((side) => [side.name, side.ask(text)]));
+  try {
+    const response = await fetch('/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ experiment, text }),
+    });
+    if (!response.ok) throw new Error(response.status);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    for (let part = await reader.read(); !part.done; part = await reader.read()) {
+      const lines = (buffer + part.value).split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        const event = JSON.parse(line);
+        if (event.kind === 'sent') sides.forEach((side) => side.own.add(event.job));
+        else listeners[event.side](event);
+      }
+    }
+  } finally {
+    for (const listen of Object.values(listeners)) listen({ kind: 'end' });
+  }
+}
+document.querySelector('#composer').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const input = event.target.elements.text;
+  if (!input.value.trim()) return;
+  send(input.value.trim()).catch(() => {});
+  input.value = '';
+});
+
+show(DEFAULTS);
+run();
+(function loop(now) { for (const side of sides) side.draw(now); requestAnimationFrame(loop); })(performance.now());
+</script>
+</body>
+</html>

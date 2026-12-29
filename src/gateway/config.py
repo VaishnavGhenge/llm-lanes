@@ -12,9 +12,21 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class Limit(Strict):
+    requests: int = Field(gt=0)
+    per_seconds: float = Field(gt=0)
+
+
+class Queue(Strict):
+    max_waiting: int = Field(default=1000, ge=0)
+    # Batch gets this share of the places while live requests are also waiting.
+    batch_share: float = Field(default=0.1, ge=0, le=1)
+
+
 class Provider(Strict):
     base_url: str
     api_key_env: str | None = None
+    limits: dict[str, Limit] = {}
 
     def headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -36,6 +48,7 @@ class Target(Strict):
 class Route(Strict):
     targets: tuple[Target, ...] = Field(alias="try", min_length=1)
     max_wait_ms: int = Field(default=3000, ge=0)
+    batch_max_wait_ms: int = Field(default=60_000, ge=0)
     first_token_timeout_ms: int = Field(default=10_000, gt=0)
 
     @model_validator(mode="after")
@@ -59,6 +72,7 @@ class Route(Strict):
 class Config(Strict):
     providers: dict[str, Provider]
     routes: dict[str, Route]
+    queue: Queue = Queue()
 
     @model_validator(mode="after")
     def routes_can_be_served(self) -> Self:

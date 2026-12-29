@@ -94,17 +94,29 @@ async def ask():
     async with contextlib.AsyncExitStack() as stack:
         session = await stack.enter_async_context(aiohttp.ClientSession())
 
-        async def start(providers: dict[str, FakeProvider], targets: list[dict], **route):
+        async def start(
+            providers: dict[str, FakeProvider],
+            targets: list[dict],
+            limits: dict | None = None,
+            queue: dict | None = None,
+            **route,
+        ):
             urls = {
                 name: {"base_url": await stack.enter_async_context(serve(p.app)) + "/v1"}
                 for name, p in providers.items()
             }
-            config = Config(providers=urls, routes={"demo": {"try": targets, **route}})
+            for name, limit in (limits or {}).items():
+                urls[name]["limits"] = limit
+            config = Config(
+                providers=urls, routes={"demo": {"try": targets, **route}}, queue=queue or {}
+            )
             gateway = await stack.enter_async_context(serve(create_app(config)))
 
-            async def send(body=None):
+            async def send(body=None, priority=None):
                 url = f"{gateway}/v1/chat/completions"
-                async with session.post(url, json=body or {"model": "demo"}) as response:
+                headers = {"x-gateway-priority": priority} if priority else None
+                body = body or {"model": "demo"}
+                async with session.post(url, json=body, headers=headers) as response:
                     return response, await response.text()
 
             return send

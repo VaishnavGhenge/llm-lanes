@@ -2,9 +2,9 @@ import asyncio
 
 import aiohttp
 
-import simprovider.app as simprovider
 from gateway.app import create_app
 from gateway.config import Config
+from simprovider.app import Settings, Simulator
 from tests.conftest import serve
 
 REQUEST = {"model": "demo", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
@@ -18,30 +18,31 @@ def one_provider(url: str) -> Config:
 
 
 async def test_streams_the_provider_answer_unchanged():
+    simulator = Simulator(Settings())
     async with (
         aiohttp.ClientSession() as client,
-        serve(simprovider.app) as sim,
+        serve(simulator.app) as sim,
         serve(create_app(one_provider(sim))) as url,
         client.post(f"{url}/v1/chat/completions", json=REQUEST) as response,
     ):
         body = await response.text()
     assert response.status == 200
     assert response.content_type == "text/event-stream"
-    assert body.count('"content":"word "') == simprovider.CHUNKS
+    assert body.count('"content":"word "') == simulator.settings.chunks
     assert body.endswith("data: [DONE]\n\n")
 
 
 async def test_client_leaving_stops_the_provider():
+    simulator = Simulator(Settings())
     async with (
         aiohttp.ClientSession() as client,
-        serve(simprovider.app) as sim,
+        serve(simulator.app) as sim,
         serve(create_app(one_provider(sim))) as url,
     ):
-        completed = simprovider.stats["completed"]
         response = await client.post(f"{url}/v1/chat/completions", json=REQUEST)
         await response.content.readany()
-        assert simprovider.stats["active"] == 1
+        assert simulator.stats["active"] == 1
         response.close()
         await asyncio.sleep(0.5)
-        assert simprovider.stats["active"] == 0
-        assert simprovider.stats["completed"] == completed
+        assert simulator.stats["active"] == 0
+        assert simulator.stats["completed"] == 0

@@ -1,13 +1,24 @@
 # Real providers. Keys are read from the environment, never from this file.
 providers:
-  openai: { base_url: "https://api.openai.com/v1", api_key_env: OPENAI_API_KEY }
+  openai:
+    base_url: "https://api.openai.com/v1"
+    api_key_env: OPENAI_API_KEY
+    # Your account's limit. With it, the gateway waits instead of being refused.
+    limits:
+      gpt-6-sol: { requests: 500, per_seconds: 60 }
   openrouter: { base_url: "https://openrouter.ai/api/v1", api_key_env: OPENROUTER_API_KEY }
   ollama: { base_url: "http://127.0.0.1:11434/v1" }
+
+queue:
+  max_waiting: 1000
+  batch_share: 0.1
 
 routes:
   coding:
     # How long a request may wait for its own model before a different one is used.
     max_wait_ms: 3000
+    # The same for requests sent with "x-gateway-priority: batch".
+    batch_max_wait_ms: 60000
     first_token_timeout_ms: 10000
     try:
       - { provider: openai, model: gpt-6-sol }

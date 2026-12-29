@@ -1,4 +1,4 @@
-"""Stage 1: serve each request from the first provider that has room for it."""
+"""The HTTP side of the gateway: read a request, stream the answer, explain what happened."""
 
 import math
 import os
@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response, StreamingResponse
 
 from gateway.config import Config, load_config
+from gateway.lanes import Priority
 from gateway.routing import Answer, ClientGone, NoCapacity, Router
 
 CLIENT_CLOSED_REQUEST = 499
@@ -41,6 +42,7 @@ def explain(answer: Answer) -> dict[str, str]:
         "x-gateway-model": answer.target.model,
         "x-gateway-different-model": str(answer.target.different_model).lower(),
         "x-gateway-attempts": ",".join(answer.attempts),
+        "x-gateway-queued-ms": str(round(answer.queued_seconds * 1000)),
     }
 
 
@@ -66,10 +68,14 @@ def create_app(config: Config | None = None) -> FastAPI:
             return error(400, "bad_request", "send a JSON object with a model")
         if route is None:
             return error(404, "unknown_model", f"no route named {payload['model']}")
+        try:
+            priority = Priority(request.headers.get("x-gateway-priority", Priority.INTERACTIVE))
+        except ValueError:
+            return error(400, "bad_request", "x-gateway-priority must be interactive or batch")
 
         try:
             answer = await request.app.state.router.dispatch(
-                route, payload, request.is_disconnected
+                route, payload, priority, request.is_disconnected
             )
         except NoCapacity as full:
             headers = {

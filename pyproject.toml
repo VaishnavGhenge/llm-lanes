@@ -42,3 +42,4 @@ select = ["E", "F", "I", "UP", "B", "ASYNC"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["ASYNC110"]
+"demo/*" = ["ASYNC110"]

@@ -17,10 +17,22 @@ curl -N localhost:9000/v1/chat/completions -H 'Content-Type: application/json' \
 uv run pytest
 STREAMS=1000 k6 run loadtest/streams.js
 ./loadtest/compare.sh                                           # stage 1 experiment
+./loadtest/priorities.sh                                        # stage 2 experiment
 ```
 
 `gateway.example.yaml` shows OpenAI, OpenRouter and a local Ollama model as the last fallback.
 Only the simulated providers have been tested so far.
+
+## Watch it
+
+```bash
+uv run python -m demo      # then open http://127.0.0.1:8080
+```
+
+The page sends the same traffic two ways, with and without the gateway, against a provider that is
+full. Send a chat message to see what one user in that crowd gets. Everything runs on your machine
+and the answers are simulated. The second page, "How it works", explains the design and shows the code
+behind each step.
 
 ## Stage 0: one gateway process, one provider
 
@@ -64,7 +76,39 @@ What this shows:
 3. When refused calls are free, waiting for the full `Retry-After` is worse than retrying, because
    the gateway stays away while room opens up. It makes 33 times fewer calls than hammering.
 
-Known limits: resting providers are remembered per process, and waiting requests wake in no order.
+## Stage 2: live chats and batch jobs share a provider
+
+The provider accepts 50 requests a second for 30 seconds. Live chats give up after 3 seconds, batch
+jobs after 8. One run per row. "Refused" counts calls the provider turned away.
+
+30 live chats and 40 batch jobs a second:
+
+| Policy | Live answered | Live first token p50 | Batch answered | Refused |
+|---|---|---|---|---|
+| Stage 1 gateway | 44.3% | 1,352 ms | 44.0% | 985 |
+| Live first, limit not configured | 100% | 1,348 ms | 61.9% | 3,649 |
+| Live first, limit configured | 100% | 358 ms | 71.5% | 0 |
+| The same, with 10% kept for batch | 100% | 409 ms | 71.5% | 0 |
+
+60 live chats and 10 batch jobs a second:
+
+| Policy | Live answered | Live first token p50 | Batch answered | Refused |
+|---|---|---|---|---|
+| Stage 1 gateway | 57.1% | 1,386 ms | 56.5% | 695 |
+| Live first, limit not configured | 72.3% | 2,481 ms | 66.0% | 2,098 |
+| Live first, limit configured | 87.5% | 3,084 ms | 22.6% | 0 |
+| The same, with 10% kept for batch | 79.7% | 3,236 ms | 69.0% | 0 |
+
+What this shows:
+
+1. Knowing the limit matters as much as the order. It removed every refused call.
+2. Batch jobs still lose when the rush lasts: in a longer run about 40% of them were answered.
+3. Keeping 10% for batch costs live chats 8 points when there are too many of them.
+4. A place must not be reused the moment it frees up. The provider starts counting when a request
+   arrives, slightly after it was sent. Waiting 100 ms longer took refused calls from 138 to 0.
+
+Known limits: every process keeps its own count, so two gateways would go over the limit together.
+With more live chats than places, a fair line makes almost all of them wait close to 3 seconds.
 
 ## License
 

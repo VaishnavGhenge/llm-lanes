@@ -22,6 +22,8 @@ docker compose up -d redis                                      # for several ga
 ./loadtest/replicas.sh                                          # stage 3 experiment
 docker compose up -d postgres kafka                             # for cost records, and tests
 ./loadtest/records.sh                                           # stage 4 experiment
+./loadtest/restart.sh                                           # stage 5: restart one gateway
+./loadtest/rollout.sh                                           # stage 5: update two, needs kind and kubectl
 ```
 
 `gateway.example.yaml` shows OpenAI, OpenRouter and a local Ollama model as the last fallback.
@@ -189,6 +191,44 @@ What this shows:
 Known limits: answers that were still streaming when the gateway crashed (66 in each run) are never
 written down. When someone leaves halfway, the record says so, but its cost is unknown. Kafka ran as
 one broker, so there was one copy of the data, and a power cut could lose the newest records.
+
+## Stage 5: updating without turning people away
+
+**One gateway**, restarted while 60 people a second ask questions for 20 seconds. Answers take 4.3
+seconds. Two runs.
+
+| Restart | Answered | Cut off | Turned away |
+|---|---|---|---|
+| None | 100% | 0 | 0 |
+| Crash | 76.8% | 259 to 260 | 19 to 20 |
+| Polite (`SIGTERM`) | 76.2 to 76.4% | 0 | 284 to 286 |
+
+**Two gateways in Kubernetes**, updated one at a time with `deploy/gateway.yaml`. The first three rows
+have 960 people and 4.3 second answers. The last two have 20 people and 40 second answers.
+Everyone asks from inside the cluster. Three runs.
+
+| Setup | Answered | Cut off | Turned away |
+|---|---|---|---|
+| Kubernetes defaults | 93.6 to 96.6% | 0 | 33 to 61 |
+| With a readiness check | 97.0 to 98.5% | 0 | 14 to 29 |
+| Also keep the door open for 5 s | 100% | 0 | 0 |
+| Long answers, default 30 s to finish | 0% | 20 | 0 |
+| Long answers, 120 s to finish | 100% | 0 | 0 |
+
+What this shows:
+
+1. A polite restart of a single gateway hurts as many people as a crash. The door stays closed until the
+   last answer is finished.
+2. A second gateway is not enough. The old one closes its door at once, and Kubernetes keeps sending
+   people there for up to about 0.6 seconds. Most of them get "connection refused".
+3. A readiness check helps, but is not enough. It guards the start of a new gateway, not the end of an old
+   one. Asking from outside the cluster, we saw no difference between the first two rows.
+4. Keeping the door open for 5 seconds after the stop signal does fix it.
+5. Kubernetes kills a gateway 30 seconds after the stop signal by default, and every longer answer with it.
+
+Known limits: the cluster is one machine, so losing a machine is not tested. The provider was never full,
+so we don't know what a restart does to the count of places. A network slower than ours may need more than
+5 seconds.
 
 ## License
 

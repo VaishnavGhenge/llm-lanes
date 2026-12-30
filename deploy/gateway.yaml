@@ -1,0 +1,54 @@
+# Two gateways that can be updated while people are reading answers.
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: gateway }
+data:
+  gateway.yaml: |
+    providers:
+      sim: { base_url: "http://simulator:8000/v1" }
+    routes:
+      demo:
+        try: [{ provider: sim, model: demo }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: gateway }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: gateway } }
+  strategy:
+    # Start a new gateway before stopping an old one.
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata: { labels: { app: gateway } }
+    spec:
+      # Running answers may take this long to finish before the gateway is killed.
+      terminationGracePeriodSeconds: 120
+      containers:
+        - name: gateway
+          image: llm-lanes:dev
+          # After a stop signal, keep the door open for 5 more seconds. Kubernetes needs a moment to
+          # tell every node that this gateway is leaving, and sends new people here until then.
+          args: [uvicorn, --factory, "gateway.app:create_app", --host, 0.0.0.0, --port, "8000",
+                 --timeout-lame-duck, "5"]
+          env: [{ name: GATEWAY_CONFIG, value: /config/gateway.yaml }]
+          ports: [{ containerPort: 8000 }]
+          # Send people here only when the gateway can answer.
+          readinessProbe: { httpGet: { path: /healthz, port: 8000 }, periodSeconds: 1 }
+          resources:
+            requests: { cpu: 250m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts: [{ name: config, mountPath: /config }]
+      volumes: [{ name: config, configMap: { name: gateway } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: gateway }
+spec:
+  selector: { app: gateway }
+  ports: [{ port: 80, targetPort: 8000 }]

@@ -83,6 +83,10 @@ def create_app(
 
     app = FastAPI(lifespan=lifespan)
 
+    @app.get("/healthz")
+    async def healthz() -> Response:
+        return Response(status_code=204)
+
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Response:
         try:

@@ -295,6 +295,9 @@ HERE = Path(__file__).parent
 
 
 def show_code(reference: re.Match) -> str:
+    if (file := HERE.parent / reference[1]).is_file():
+        source = html.escape(file.read_text().strip())
+        return f"<figure><figcaption>{reference[1]}</figcaption><pre>{source}</pre></figure>"
     code = pkgutil.resolve_name(reference[1])
     if isinstance(code, str):
         source = html.escape(code.strip())

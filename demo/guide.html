@@ -154,6 +154,28 @@
     </section>
   </div>
 
+  <h2>Update it while people are reading</h2>
+  <div class="text">
+    <p>A new version means stopping the old gateway, and at any moment people are in the middle of an answer. Think of a shop at closing time. Nobody pushes out the customers inside. But if you lock the door while the sign still says "open", people walk up and find it shut.</p>
+    <p>With one gateway there is no good way. A crash cuts off everyone who is reading. A polite stop lets them finish, but nobody new gets in until the last answer ends. In our test both answered only 76 to 77% of the requests.</p>
+    <p>So we run two, and Kubernetes replaces them one at a time. That still turned people away, because two things happen at once and nobody makes them wait for each other: the old gateway closes its door, and Kubernetes tells the network to stop sending people there.</p>
+  </div>
+  <div class="map"><svg viewBox="0 0 1000 226" role="img" aria-label="Two timelines after the stop signal. Without the wait, the door closes at once while new people still arrive for a little over half a second, and they are refused. With the wait, the door stays open for 5 seconds, so everyone who still arrives gets in, and running answers finish afterwards.">
+<text x="0" y="16" class="name">Door closes at once</text>
+<text x="0" y="46">People still sent here</text><rect x="200" y="33" width="46" height="17" rx="4" fill="var(--lost)"/><text x="256" y="46">for up to about 0.6 seconds: refused</text>
+<text x="0" y="74">Running answers</text><rect x="200" y="61" width="330" height="17" rx="4" fill="var(--live)"/><text x="540" y="74">finish normally</text>
+<text x="0" y="122" class="name">Door stays open for 5 seconds</text>
+<text x="0" y="152">People still sent here</text><rect x="200" y="139" width="46" height="17" rx="4" fill="var(--live)"/><text x="256" y="152">they get in</text>
+<text x="0" y="180">Door</text><rect x="200" y="167" width="380" height="17" rx="4" fill="var(--edge)"/><text x="590" y="180">open for 5 seconds, then closed</text>
+<text x="0" y="208">Running answers</text><rect x="200" y="195" width="372" height="17" rx="4" fill="var(--live)"/><text x="582" y="208">finish normally</text>
+<path d="M200 24V84M200 130V218" stroke="var(--ink)" stroke-width="1.5"/><text x="208" y="24">stop signal</text>
+</svg></div>
+  <div class="text">
+    <p>Three settings do the work. <code>--timeout-lame-duck 5</code> keeps the door open for 5 seconds after the stop signal. <code>readinessProbe</code> sends nobody to a new gateway before it can answer. <code>terminationGracePeriodSeconds: 120</code> gives running answers two minutes. The default is 30 seconds, and with that all 20 of our 40-second answers were cut off.</p>
+    <p class="because">The health check only says that the gateway itself is up. It does not look at the provider. If it did, a full provider would make Kubernetes take away all the gateways at once, and nobody would even get a clear "no".</p>
+  </div>
+  {{code deploy/gateway.yaml}}
+
   <h2>What we decided, and what it cost</h2>
   <p class="lead">All measured on one laptop with simulated providers.</p>
   <div class="wide"><table>
@@ -167,6 +189,8 @@
     <tr><th>Never let an answer wait for the books</th><td>With the table locked for 8 seconds, connections stayed open for up to 8.8 seconds if each answer wrote its own row. With a list in memory, nobody noticed.</td><td>The books are slightly behind, and a crash loses what is still in memory.</td></tr>
     <tr><th>Kafka between gateway and database</th><td>Database locked and gateway killed: about 300 of 870 records lost without Kafka, at most 1 with it.</td><td>Two more programs to run, and about 580 MB of memory for Kafka. For a small team, straight to PostgreSQL is enough.</td></tr>
     <tr><th>A different Kafka client</th><td>When Kafka restarted, the first client (aiokafka) used 57% of the CPU core that streams the answers, just by retrying. The second one (confluent-kafka) used none.</td><td>It is written in C, so it is harder to look inside when something goes wrong.</td></tr>
+    <tr><th>Keep the door open for 5 more seconds</th><td>During an update of two gateways, 33 to 61 of 960 people were turned away. A readiness check brought that to 14 to 29. With the wait as well, nobody was.</td><td>The old gateway stays 5 seconds longer. A slower network than ours may need more.</td></tr>
+    <tr><th>Give running answers 2 minutes</th><td>With the Kubernetes default of 30 seconds, all 20 long answers were cut off. With 120 seconds, none were.</td><td>An answer longer than that is still cut off, and an old gateway can stay for 2 minutes after an update.</td></tr>
     <tr><th>Keep 10% for batch</th><td>With too many live chats, batch jobs answered went from 23% to 69%.</td><td>Live chats answered went from 88% to 80%.</td></tr>
     </tbody>
   </table></div>
@@ -197,7 +221,8 @@
     <li>It believes whatever name an app puts in <code>x-gateway-user</code>.</li>
     <li>Many providers charge less for input they have seen before. We count it at the full price.</li>
     <li>It has no login and no user accounts, so it should only run on a private network.</li>
-    <li>If the process restarts, it forgets the line and what it has sent.</li>
+    <li>If the process restarts, it forgets the line and what it has sent. In our update test the provider was never full, so we don't know yet how many refusals that causes.</li>
+    <li>Two gateways help with updates, but our cluster is one machine. If that machine dies, both are gone.</li>
   </ul>
 
   <h2>Could you explain it?</h2>
@@ -210,6 +235,8 @@
   <details><summary>Do you really need Kafka here?</summary><p>Only if losing records is not acceptable. A list in memory already protects against a slow or stopped database. Kafka helps when the gateway also crashes during that time. We measured both, and small teams can leave Kafka out.</p></details>
   <details><summary>What if the billing service crashes after writing but before telling Kafka?</summary><p>The records are delivered again. Each has an id, and the database ignores ids it knows. This is called "at least once delivery with an idempotent write". Getting it delivered exactly once is much harder, and not needed.</p></details>
   <details><summary>How fast does another billing service take over?</summary><p>After about 10 seconds. Kafka waits that long before it decides the first one is dead. The default is 45 seconds, and we first mistook that wait for lost records. Set it too low, and a short pause looks like a crash.</p></details>
+  <details><summary>How do you update without dropping anyone?</summary><p>Run two and replace them one at a time. After the stop signal, the old one keeps its door open for 5 seconds, because Kubernetes needs a moment to stop sending people there. Then it closes the door and finishes the answers that are running.</p></details>
+  <details><summary>Isn't a readiness check enough?</summary><p>No. It protects people from a new gateway that has not started yet. The people we lost were sent to an old one that had already closed. We measured it: the check helped, but 14 to 29 of 960 were still turned away.</p></details>
   <details><summary>Why does the lane add 0.1 seconds to the limit?</summary><p>We start counting when we send, and the provider starts when the request arrives, slightly later. We were reusing places 0 to 2 ms after we thought they were free, which was too early for the provider.</p></details>
   <details><summary>Why build this when LiteLLM exists?</summary><p>To learn how such a system behaves when providers are full, and to be able to prove it with measurements. LiteLLM supports far more providers and is the better choice for most teams today.</p></details>
 
@@ -227,6 +254,8 @@
     <tr><th><code>src/gateway/ledger.py</code></th><td>The table in PostgreSQL, and the one way to write to it</td></tr>
     <tr><th><code>src/billing/</code></th><td>The billing service, and a report of who spent what</td></tr>
     <tr><th><code>src/simprovider/app.py</code></th><td>A fake provider with a limit you can set, so tests are free and repeatable</td></tr>
+    <tr><th><code>Dockerfile</code></th><td>Packs the gateway, billing and the fake provider into one image</td></tr>
+    <tr><th><code>deploy/</code></th><td>How Kubernetes should run and update two gateways</td></tr>
     <tr><th><code>demo/</code></th><td>This site. It uses the gateway's real router and lanes</td></tr>
     <tr><th><code>loadtest/</code></th><td>The experiments behind the numbers on this page</td></tr>
     <tr><th><code>tests/</code></th><td>One test for each promise the gateway makes</td></tr>

@@ -29,4 +29,5 @@ async def test_a_chat_message_is_answered_through_the_gateway_word_by_word():
 async def test_the_guide_finds_all_the_code_it_explains():
     page = (await guide()).body.decode()
     assert "def _serve" in page
+    assert "terminationGracePeriodSeconds" in page
     assert "{{" not in page

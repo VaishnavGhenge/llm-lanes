@@ -46,3 +46,12 @@ async def test_client_leaving_stops_the_provider():
         await asyncio.sleep(0.5)
         assert simulator.stats["active"] == 0
         assert simulator.stats["completed"] == 0
+
+
+async def test_says_it_is_ready_even_when_the_provider_is_gone():
+    async with (
+        aiohttp.ClientSession() as client,
+        serve(create_app(one_provider("http://127.0.0.1:1"))) as url,
+        client.get(f"{url}/healthz") as response,
+    ):
+        assert response.status == 204
